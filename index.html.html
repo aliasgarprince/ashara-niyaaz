@@ -111,15 +111,94 @@
             'July', 'August', 'September', 'October', 'November', 'December'
         ];
 
+        const HIJRI_MONTHS = [
+            'Muharram', 'Safar', "Rabi' al-Awwal", "Rabi' al-Thani",
+            'Jumada al-Ula', 'Jumada al-Thani', 'Rajab', "Sha'ban",
+            'Ramadan', 'Shawwal', "Dhu al-Qi'dah", 'Dhu al-Hijjah'
+        ];
+
+        const HIJRI_MONTHS_SHORT = [
+            'Muh', 'Saf', 'Rab1', 'Rab2',
+            'Jum1', 'Jum2', 'Raj', 'Sha',
+            'Ram', 'Shaw', 'DhQ', 'DhH'
+        ];
+
         const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+        function gregorianToHijriFallback(date) {
+            const jd = Math.floor((date.getTime() / 86400000) + 2440587.5);
+            let l = jd - 1948440 + 10632;
+            const n = Math.floor((l - 1) / 10631);
+            l = l - 10631 * n + 354;
+            const j = (Math.floor((10985 - l) / 5316)) * (Math.floor((50 * l) / 17719))
+                    + (Math.floor(l / 5670)) * (Math.floor((43 * l) / 15238));
+            l = l - (Math.floor((30 - j) / 15)) * (Math.floor((17719 * j) / 50))
+                  - (Math.floor(j / 16)) * (Math.floor((15238 * j) / 43)) + 29;
+            const m = Math.floor((24 * l) / 709);
+            const d = l - Math.floor((709 * m) / 24);
+            const y = 30 * n + j - 30;
+            const mIdx = Math.max(0, Math.min(11, m - 1));
+            return {
+                day: String(d),
+                dayNum: d,
+                month: HIJRI_MONTHS[mIdx],
+                monthShort: HIJRI_MONTHS_SHORT[mIdx],
+                monthIndex: mIdx,
+                year: String(y),
+                yearNum: y,
+                formatted: `${d} ${HIJRI_MONTHS[mIdx]} ${y} AH`
+            };
+        }
+
+        function getHijriParts(date) {
+            const dObj = date instanceof Date && !isNaN(date.getTime()) ? date : new Date();
+            const locales = ['en-US-u-ca-islamic-umalqura', 'en-US-u-ca-islamic'];
+            for (const loc of locales) {
+                try {
+                    const fmt = new Intl.DateTimeFormat(loc, {
+                        day: 'numeric',
+                        month: 'numeric',
+                        year: 'numeric'
+                    });
+                    const parts = fmt.formatToParts(dObj);
+                    const dayRaw = (parts.find(p => p.type === 'day')?.value || '').replace(/\D/g, '');
+                    const monthRaw = (parts.find(p => p.type === 'month')?.value || '').replace(/\D/g, '');
+                    const yearRaw = (parts.find(p => p.type === 'year')?.value || '').replace(/\D/g, '');
+                    const dayNum = parseInt(dayRaw, 10);
+                    const monthNum = parseInt(monthRaw, 10);
+                    const yearNum = parseInt(yearRaw, 10);
+                    if (dayNum >= 1 && monthNum >= 1 && monthNum <= 12 && yearNum >= 1300) {
+                        const mIdx = monthNum - 1;
+                        return {
+                            day: String(dayNum),
+                            dayNum,
+                            month: HIJRI_MONTHS[mIdx],
+                            monthShort: HIJRI_MONTHS_SHORT[mIdx],
+                            monthIndex: mIdx,
+                            year: String(yearNum),
+                            yearNum,
+                            formatted: `${dayNum} ${HIJRI_MONTHS[mIdx]} ${yearNum} AH`
+                        };
+                    }
+                } catch (e) {
+                    // Try next fallback locale
+                }
+            }
+            return gregorianToHijriFallback(dObj);
+        }
 
         const TODAY = new Date();
         const CURRENT_YEAR = TODAY.getFullYear();
         const CURRENT_MONTH_INDEX = TODAY.getMonth();
         const CURRENT_DAY = TODAY.getDate();
 
-        const TRACKING_START_YEAR = 2026;
-        const TRACKING_START_MONTH = 5; // June (0-indexed: Jan=0 ... Jun=5)
+        const TODAY_HIJRI = getHijriParts(TODAY);
+        const CURRENT_HIJRI_YEAR = TODAY_HIJRI.yearNum;
+        const CURRENT_HIJRI_MONTH_INDEX = TODAY_HIJRI.monthIndex;
+        const CURRENT_HIJRI_DAY = TODAY_HIJRI.dayNum;
+
+        const TRACKING_START_YEAR = 1448; // 1448 AH (starts Muharram 1448 / June 2026)
+        const TRACKING_START_MONTH = 0;   // Muharram (0-indexed)
 
         const PAYMENT_METHODS = [
             { id: 'GPay', label: 'Google Pay (GPay)', icon: 'fa-brands fa-google-pay', color: 'text-blue-600', bg: 'bg-blue-50', isUpi: true },
@@ -138,7 +217,12 @@
             adminPhone: '',
             adminEmail: '',
             monthlyAmount: 500,
-            customQrImage: ''
+            customQrImage: '',
+            autoNotifyChannel: 'whatsapp',
+            autoApprovalTemplate: 'Assalamu Alaikum {name},\n\nYour Ashara Niyaaz contribution for {month} {year} ({amount}) via {method} on Hijri Date {date} (Ref: {ref}) has been APPROVED & CONFIRMED by Admin.\n\nJazakAllah Khair!',
+            emailJsServiceId: '',
+            emailJsTemplateId: '',
+            emailJsPublicKey: ''
         };
 
         const DEMO_CONTRIBUTORS = [
@@ -148,9 +232,9 @@
         ];
 
         const DEMO_PAYMENTS = [
-            { id: 'demo_p1', contributorId: 'demo_c1', year: CURRENT_YEAR, monthIndex: 0, amount: 500, method: 'GPay', txRef: 'GPAY90812344', status: 'confirmed', date: `${CURRENT_YEAR}-01-03`, isDemo: true },
-            { id: 'demo_p2', contributorId: 'demo_c2', year: CURRENT_YEAR, monthIndex: 0, amount: 500, method: 'PhonePe', txRef: 'PHPE77310922', status: 'confirmed', date: `${CURRENT_YEAR}-01-02`, isDemo: true },
-            { id: 'demo_p3', contributorId: 'demo_c1', year: CURRENT_YEAR, monthIndex: CURRENT_MONTH_INDEX, amount: 500, method: 'GPay', txRef: 'GPAY44559812', status: 'pending', date: formatDateISO(), isDemo: true }
+            { id: 'demo_p1', contributorId: 'demo_c1', year: CURRENT_HIJRI_YEAR, monthIndex: 0, amount: 500, method: 'GPay', txRef: 'GPAY90812344', status: 'confirmed', date: formatDateISO(), hijriDate: `3 Muharram ${CURRENT_HIJRI_YEAR} AH`, isDemo: true },
+            { id: 'demo_p2', contributorId: 'demo_c2', year: CURRENT_HIJRI_YEAR, monthIndex: 0, amount: 500, method: 'PhonePe', txRef: 'PHPE77310922', status: 'confirmed', date: formatDateISO(), hijriDate: `2 Muharram ${CURRENT_HIJRI_YEAR} AH`, isDemo: true },
+            { id: 'demo_p3', contributorId: 'demo_c1', year: CURRENT_HIJRI_YEAR, monthIndex: CURRENT_HIJRI_MONTH_INDEX, amount: 500, method: 'GPay', txRef: 'GPAY44559812', status: 'pending', date: formatDateISO(), hijriDate: TODAY_HIJRI.formatted, isDemo: true }
         ];
 
         const DEMO_NOTIFICATIONS = [
@@ -158,8 +242,8 @@
                 id: 'demo_n1',
                 contributorId: 'ALL',
                 type: 'alert',
-                title: 'Monthly Contribution Window (1st – 5th)',
-                message: 'Assalamu Alaikum! Please submit your monthly Ashara Niyaaz contribution between the 1st and 5th of every month via GPay, PhonePe, Paytm, or UPI.',
+                title: 'Monthly Contribution Window (1st – 5th Hijri)',
+                message: 'Assalamu Alaikum! Please submit your monthly Ashara Niyaaz contribution between the 1st and 5th of every Hijri month via GPay, PhonePe, Paytm, or UPI.',
                 date: formatDateTimeNow(),
                 createdAtMs: Date.now(),
                 readBy: [],
@@ -173,11 +257,11 @@
             adminTab: 'overview',
             contributorTab: 'tracker',
             searchQuery: '',
-            selectedYear: Math.max(CURRENT_YEAR, TRACKING_START_YEAR),
-            activeModalYear: Math.max(CURRENT_YEAR, TRACKING_START_YEAR),
+            selectedYear: Math.max(CURRENT_HIJRI_YEAR, TRACKING_START_YEAR),
+            activeModalYear: Math.max(CURRENT_HIJRI_YEAR, TRACKING_START_YEAR),
             calendarViewYear: CURRENT_YEAR,
             calendarViewMonth: CURRENT_MONTH_INDEX,
-            calendarMode: 'both',
+            calendarMode: 'hijri',
             selectedMonthsForPayment: [],
             selectedPaymentMethod: 'GPay',
             activeModalMonths: [],
@@ -381,6 +465,42 @@
             return Number(state.adminConfig.monthlyAmount) || 500;
         }
 
+        function isHijriYear(year) {
+            return Number(year) < 1700;
+        }
+
+        function getMonthNameByYear(monthIndex, year) {
+            const idx = Number(monthIndex);
+            return isHijriYear(year)
+                ? (HIJRI_MONTHS[idx] || MONTHS[idx] || '')
+                : (MONTHS[idx] || '');
+        }
+
+        function getShortMonthByYear(monthIndex, year) {
+            const idx = Number(monthIndex);
+            return isHijriYear(year)
+                ? (HIJRI_MONTHS_SHORT[idx] || (HIJRI_MONTHS[idx] || '').slice(0, 3))
+                : (MONTHS[idx] || '').slice(0, 3);
+        }
+
+        function formatYearLabel(year) {
+            return isHijriYear(year) ? `${year} AH` : String(year);
+        }
+
+        function formatPaymentMonthLabel(monthIndex, year) {
+            return `${getMonthNameByYear(monthIndex, year)} ${formatYearLabel(year)}`;
+        }
+
+        function formatPaymentDateHijri(dateStr, existingHijriDate = '') {
+            if (existingHijriDate) return existingHijriDate;
+            if (!dateStr) return TODAY_HIJRI.formatted;
+            const parsed = new Date(`${dateStr}T00:00:00`);
+            if (!isNaN(parsed.getTime())) {
+                return getHijriParts(parsed).formatted;
+            }
+            return dateStr;
+        }
+
         function getActiveMonthsForYear(year) {
             const yr = Number(year);
             if (yr < TRACKING_START_YEAR) return [];
@@ -390,41 +510,18 @@
             return list;
         }
 
-        function getHijriParts(date) {
-            const locales = ['en-US-u-ca-islamic-umalqura', 'en-US-u-ca-islamic'];
-            for (const loc of locales) {
-                try {
-                    const fmt = new Intl.DateTimeFormat(loc, {
-                        day: 'numeric',
-                        month: 'long',
-                        year: 'numeric'
-                    });
-                    const parts = fmt.formatToParts(date);
-                    const day = parts.find(p => p.type === 'day')?.value || '';
-                    const month = parts.find(p => p.type === 'month')?.value || '';
-                    const year = parts.find(p => p.type === 'year')?.value || '';
-                    if (day && month) {
-                        return { day, month, year, formatted: `${day} ${month} ${year} AH` };
-                    }
-                } catch (e) {
-                    // Try next fallback locale
-                }
-            }
-            return { day: '', month: '', year: '', formatted: '' };
-        }
-
         function getHijriMonthSpan(year, monthIndex) {
             const start = getHijriParts(new Date(year, monthIndex, 1));
             const end = getHijriParts(new Date(year, monthIndex, 28));
             if (!start.month) return '';
-            if (start.month === end.month) return `${start.month} ${start.year}H`;
-            if (start.year === end.year) return `${start.month} / ${end.month} ${start.year}H`;
-            return `${start.month} ${start.year}H / ${end.month} ${end.year}H`;
+            if (start.month === end.month) return `${start.month} ${start.year} AH`;
+            if (start.year === end.year) return `${start.month} / ${end.month} ${start.year} AH`;
+            return `${start.month} ${start.year} AH / ${end.month} ${end.year} AH`;
         }
 
         function changeSelectedYear(deltaOrYear, isAbsolute = false) {
             const nextYear = isAbsolute ? Number(deltaOrYear) : state.selectedYear + Number(deltaOrYear);
-            if (!nextYear || nextYear < TRACKING_START_YEAR || nextYear > 2100) return;
+            if (!nextYear || nextYear < TRACKING_START_YEAR || nextYear > 1600) return;
             state.selectedYear = nextYear;
             state.selectedMonthsForPayment = [];
             render();
@@ -579,9 +676,9 @@
 
         function getUnpaidPastOrCurrentMonths(contributorId, year = state.selectedYear) {
             const yr = Number(year);
-            if (yr < TRACKING_START_YEAR || yr > CURRENT_YEAR) return [];
+            if (yr < TRACKING_START_YEAR || yr > CURRENT_HIJRI_YEAR) return [];
             const startMonth = yr === TRACKING_START_YEAR ? TRACKING_START_MONTH : 0;
-            const maxMonth = yr < CURRENT_YEAR ? 11 : CURRENT_MONTH_INDEX;
+            const maxMonth = yr < CURRENT_HIJRI_YEAR ? 11 : CURRENT_HIJRI_MONTH_INDEX;
             const list = [];
             for (let i = startMonth; i <= maxMonth; i++) {
                 if (!getPaymentForMonth(contributorId, i, yr)) list.push(i);
@@ -670,16 +767,114 @@
             window.location.href = buildEmailUrl(toEmail, subject, body);
         }
 
+        function buildAutoApprovalMessage(payment, contributor) {
+            const template = (state.adminConfig.autoApprovalTemplate || DEFAULT_ADMIN_CONFIG.autoApprovalTemplate).trim();
+            const replacements = {
+                '{name}': contributor ? contributor.name : 'Member',
+                '{month}': getMonthNameByYear(payment.monthIndex, payment.year),
+                '{year}': formatYearLabel(payment.year || state.selectedYear),
+                '{amount}': formatCurrency(payment.amount),
+                '{method}': payment.method || 'UPI',
+                '{ref}': payment.txRef || '-',
+                '{date}': formatPaymentDateHijri(payment.date, payment.hijriDate)
+            };
+            let msg = template;
+            Object.entries(replacements).forEach(([key, val]) => {
+                msg = msg.split(key).join(val);
+            });
+            return msg;
+        }
+
+        async function sendBackgroundEmailViaEmailJS(contributor, subject, bodyText) {
+            const serviceId = (state.adminConfig.emailJsServiceId || '').trim();
+            const templateId = (state.adminConfig.emailJsTemplateId || '').trim();
+            const publicKey = (state.adminConfig.emailJsPublicKey || '').trim();
+            const toEmail = (contributor?.email || '').trim();
+
+            if (!serviceId || !templateId || !publicKey || !toEmail) return false;
+
+            try {
+                const res = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        service_id: serviceId,
+                        template_id: templateId,
+                        user_id: publicKey,
+                        template_params: {
+                            to_email: toEmail,
+                            to_name: contributor.name || 'Contributor',
+                            subject,
+                            message: bodyText,
+                            reply_to: state.adminConfig.adminEmail || ''
+                        }
+                    })
+                });
+                return res.ok;
+            } catch (err) {
+                console.error('Background EmailJS send failed:', err);
+                return false;
+            }
+        }
+
+        async function triggerAutoApprovalMessage(paymentId) {
+            const p = state.payments.find(item => item.id === paymentId);
+            if (!p) return { statusText: 'In-App Alert sent automatically' };
+            const c = state.contributors.find(item => item.id === p.contributorId);
+
+            const customIntro = buildAutoApprovalMessage(p, c);
+            const receipt = formatReceiptText({
+                contributorName: c ? c.name : 'Contributor',
+                username: c ? c.username : '-',
+                monthsLabel: getMonthNameByYear(p.monthIndex, p.year),
+                year: formatYearLabel(p.year),
+                totalAmount: p.amount,
+                method: p.method,
+                txRef: p.txRef,
+                date: formatPaymentDateHijri(p.date, p.hijriDate),
+                status: 'CONFIRMED'
+            });
+            const fullMessage = `${customIntro}\n\n${receipt}`;
+            const subject = `Ashara Niyaaz Payment CONFIRMED — ${c ? c.name : 'Member'} (${formatPaymentMonthLabel(p.monthIndex, p.year)})`;
+
+            const bgEmailSent = await sendBackgroundEmailViaEmailJS(c, subject, fullMessage);
+            const channel = state.adminConfig.autoNotifyChannel || 'whatsapp';
+
+            if (bgEmailSent) {
+                showToast(`Auto-email sent automatically to ${c.email}!`, 'success');
+            }
+
+            if (channel === 'whatsapp') {
+                openWhatsApp(c ? c.phone : '', fullMessage);
+                return {
+                    statusText: bgEmailSent
+                        ? 'Auto-sent: In-App Alert, Background Email & WhatsApp launched'
+                        : 'Auto-sent: In-App Alert & WhatsApp message launched'
+                };
+            }
+
+            if (channel === 'email' && !bgEmailSent) {
+                openEmailClient(c ? c.email : '', subject, fullMessage);
+                return { statusText: 'Auto-sent: In-App Alert & Email app launched' };
+            }
+
+            return {
+                statusText: bgEmailSent
+                    ? 'Auto-sent: In-App Alert & Background Email sent'
+                    : 'Auto-sent: In-App Alert delivered to contributor'
+            };
+        }
+
         function formatReceiptText(details) {
             const {
                 contributorName = 'Contributor',
                 username = '-',
                 monthsLabel = '-',
-                year = state.selectedYear,
+                year = formatYearLabel(state.selectedYear),
                 totalAmount = 0,
                 method = 'GPay',
                 txRef = '-',
-                date = formatDateTimeNow(),
+                date = TODAY_HIJRI.formatted,
                 status = 'Pending Verification'
             } = details;
 
@@ -689,12 +884,12 @@
                 '==============================',
                 `Contributor : ${contributorName}`,
                 `Username    : @${username}`,
-                `Months Paid : ${monthsLabel}`,
-                `Year        : ${year}`,
+                `Hijri Month : ${monthsLabel}`,
+                `Hijri Year  : ${year}`,
                 `Amount      : ${formatCurrency(totalAmount)}`,
                 `Method      : ${method}`,
                 `Ref / UTR   : ${txRef}`,
-                `Date & Time : ${date}`,
+                `Hijri Date  : ${date}`,
                 `Status      : ${status}`,
                 '==============================',
                 'JazakAllah Khair!'
@@ -724,12 +919,12 @@
             const receipt = formatReceiptText({
                 contributorName: c ? c.name : 'Contributor',
                 username: c ? c.username : '-',
-                monthsLabel: MONTHS[p.monthIndex],
-                year: p.year,
+                monthsLabel: getMonthNameByYear(p.monthIndex, p.year),
+                year: formatYearLabel(p.year),
                 totalAmount: p.amount,
                 method: p.method,
                 txRef: p.txRef,
-                date: p.date,
+                date: formatPaymentDateHijri(p.date, p.hijriDate),
                 status: p.status === 'confirmed' ? 'CONFIRMED' : 'Pending Verification'
             });
             const phone = target === 'admin' ? state.adminConfig.adminPhone : (c ? c.phone : '');
@@ -747,16 +942,16 @@
             const receipt = formatReceiptText({
                 contributorName: c ? c.name : 'Contributor',
                 username: c ? c.username : '-',
-                monthsLabel: MONTHS[p.monthIndex],
-                year: p.year,
+                monthsLabel: getMonthNameByYear(p.monthIndex, p.year),
+                year: formatYearLabel(p.year),
                 totalAmount: p.amount,
                 method: p.method,
                 txRef: p.txRef,
-                date: p.date,
+                date: formatPaymentDateHijri(p.date, p.hijriDate),
                 status: statusLabel
             });
             const email = target === 'admin' ? state.adminConfig.adminEmail : (c ? c.email : '');
-            const subject = `Ashara Niyaaz Payment ${statusLabel} — ${c ? c.name : 'Member'} (${MONTHS[p.monthIndex]} ${p.year})`;
+            const subject = `Ashara Niyaaz Payment ${statusLabel} — ${c ? c.name : 'Member'} (${formatPaymentMonthLabel(p.monthIndex, p.year)})`;
             const intro = target === 'admin'
                 ? 'Assalamu Alaikum Admin,\n\nPlease find my Ashara Niyaaz payment confirmation details below:\n\n'
                 : `Assalamu Alaikum ${c ? c.name : ''},\n\nHere is your Ashara Niyaaz payment receipt:\n\n`;
@@ -770,16 +965,17 @@
             const receipt = formatReceiptText({
                 contributorName: c ? c.name : 'Contributor',
                 username: c ? c.username : '-',
-                monthsLabel: MONTHS[p.monthIndex],
-                year: p.year,
+                monthsLabel: getMonthNameByYear(p.monthIndex, p.year),
+                year: formatYearLabel(p.year),
                 totalAmount: p.amount,
                 method: p.method,
                 txRef: p.txRef,
-                date: p.date,
+                date: formatPaymentDateHijri(p.date, p.hijriDate),
                 status: p.status === 'confirmed' ? 'CONFIRMED' : 'Pending Verification'
             });
             const safeName = (c ? c.username : 'member').replace(/[^a-z0-9]/gi, '_');
-            downloadReceiptTxt(receipt, `Ashara_Niyaaz_${safeName}_${MONTHS[p.monthIndex]}_${p.year}.txt`);
+            const safeMonth = getMonthNameByYear(p.monthIndex, p.year).replace(/[^a-z0-9]/gi, '_');
+            downloadReceiptTxt(receipt, `Ashara_Niyaaz_${safeName}_${safeMonth}_${p.year}.txt`);
         }
 
         function copyPaymentReceipt(paymentId) {
@@ -789,12 +985,12 @@
             const receipt = formatReceiptText({
                 contributorName: c ? c.name : 'Contributor',
                 username: c ? c.username : '-',
-                monthsLabel: MONTHS[p.monthIndex],
-                year: p.year,
+                monthsLabel: getMonthNameByYear(p.monthIndex, p.year),
+                year: formatYearLabel(p.year),
                 totalAmount: p.amount,
                 method: p.method,
                 txRef: p.txRef,
-                date: p.date,
+                date: formatPaymentDateHijri(p.date, p.hijriDate),
                 status: p.status === 'confirmed' ? 'CONFIRMED' : 'Pending Verification'
             });
             copyToClipboard(receipt, 'Receipt details copied!');
@@ -873,7 +1069,7 @@
 
                 ctx.fillStyle = '#64748b';
                 ctx.font = '20px Inter, Arial, sans-serif';
-                ctx.fillText(`${MONTHS[p.monthIndex]} ${p.year} Contribution`, 400, 392);
+                ctx.fillText(`${formatPaymentMonthLabel(p.monthIndex, p.year)} Contribution`, 400, 392);
 
                 ctx.strokeStyle = '#e2e8f0';
                 ctx.lineWidth = 2;
@@ -885,10 +1081,10 @@
                 const rows = [
                     ['Contributor', c ? c.name : 'Member'],
                     ['Username', `@${c ? c.username : '-'}`],
-                    ['Month & Year', `${MONTHS[p.monthIndex]} ${p.year}`],
+                    ['Hijri Month', formatPaymentMonthLabel(p.monthIndex, p.year)],
                     ['Payment Method', p.method || 'GPay'],
                     ['Ref / UTR ID', p.txRef || '-'],
-                    ['Date Logged', p.date || formatDateISO()]
+                    ['Hijri Date', formatPaymentDateHijri(p.date, p.hijriDate)]
                 ];
 
                 let y = 485;
@@ -924,10 +1120,11 @@
                 return;
             }
             const safeName = (c ? c.username : 'member').replace(/[^a-z0-9]/gi, '_');
+            const safeMonth = getMonthNameByYear(p.monthIndex, p.year).replace(/[^a-z0-9]/gi, '_');
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `Ashara_Niyaaz_Receipt_${safeName}_${MONTHS[p.monthIndex]}_${p.year}.png`;
+            a.download = `Ashara_Niyaaz_Receipt_${safeName}_${safeMonth}_${p.year}.png`;
             a.click();
             URL.revokeObjectURL(url);
             showToast('Receipt image (PNG) downloaded!', 'success');
@@ -940,19 +1137,20 @@
             const receiptText = formatReceiptText({
                 contributorName: c ? c.name : 'Contributor',
                 username: c ? c.username : '-',
-                monthsLabel: MONTHS[p.monthIndex],
-                year: p.year,
+                monthsLabel: getMonthNameByYear(p.monthIndex, p.year),
+                year: formatYearLabel(p.year),
                 totalAmount: p.amount,
                 method: p.method,
                 txRef: p.txRef,
-                date: p.date,
+                date: formatPaymentDateHijri(p.date, p.hijriDate),
                 status: p.status === 'confirmed' ? 'CONFIRMED' : 'Pending Verification'
             });
 
             try {
                 const blob = await generateReceiptPngBlob(paymentId);
                 const safeName = (c ? c.username : 'member').replace(/[^a-z0-9]/gi, '_');
-                const fileName = `Ashara_Niyaaz_Receipt_${safeName}_${MONTHS[p.monthIndex]}_${p.year}.png`;
+                const safeMonth = getMonthNameByYear(p.monthIndex, p.year).replace(/[^a-z0-9]/gi, '_');
+                const fileName = `Ashara_Niyaaz_Receipt_${safeName}_${safeMonth}_${p.year}.png`;
                 const file = blob ? new File([blob], fileName, { type: 'image/png' }) : null;
 
                 if (navigator.share && file && navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -1314,7 +1512,7 @@
             const activeMonths = getActiveMonthsForYear(yr);
 
             const monthRows = activeMonths.map((idx) => {
-                const mName = MONTHS[idx];
+                const mName = getMonthNameByYear(idx, yr);
                 const p = getPaymentForMonth(c.id, idx, yr);
                 let statusHtml = `<span class="text-xs font-semibold text-slate-400">Unpaid</span>`;
                 let actionHtml = `
@@ -1325,7 +1523,7 @@
                 `;
 
                 if (p && p.status === 'confirmed') {
-                    statusHtml = `<span class="text-xs font-bold text-emerald-700"><i class="fa-solid fa-check mr-1"></i>${formatCurrency(p.amount)} (${escapeHtml(p.method)})</span>`;
+                    statusHtml = `<span class="text-xs font-bold text-emerald-700"><i class="fa-solid fa-check mr-1"></i>${formatCurrency(p.amount)} (${escapeHtml(p.method)})</span><span class="block text-[10px] text-slate-500">${escapeHtml(formatPaymentDateHijri(p.date, p.hijriDate))}</span>`;
                     actionHtml = `
                         <div class="flex items-center gap-1">
                             <button type="button" onclick="sendPaymentConfirmationWhatsApp('${p.id}', 'contributor')"
@@ -1361,7 +1559,7 @@
                 return `
                     <div class="flex items-center justify-between py-2.5 px-3 rounded-xl bg-slate-50 border border-slate-100 gap-2">
                         <div class="min-w-0">
-                            <p class="text-xs font-bold text-slate-800">${mName} ${yr}</p>
+                            <p class="text-xs font-bold text-slate-800">${escapeHtml(mName)} ${formatYearLabel(yr)}</p>
                             ${statusHtml}
                         </div>
                         <div class="shrink-0">${actionHtml}</div>
@@ -1403,13 +1601,19 @@
                                 <i class="fa-solid fa-trash mr-1"></i> Remove
                             </button>
                         </div>
-                        <p class="text-[11px] font-semibold text-slate-500">Showing ${yr} months (${yr === TRACKING_START_YEAR ? 'June – December 2026' : 'January – December'})</p>
+                        <p class="text-[11px] font-semibold text-slate-500">Showing Hijri Year ${formatYearLabel(yr)} (Muharram – Dhu al-Hijjah)</p>
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             ${monthRows}
                         </div>
                     </div>
                 </div>
             `);
+        }
+
+        function updateAdminHijriDatePreview(isoDate) {
+            const el = document.getElementById('adm-hijri-date-preview');
+            if (!el) return;
+            el.textContent = formatPaymentDateHijri(isoDate);
         }
 
         function openAdminRecordPaymentModal(contributorId, preselectedMonth = null, year = state.selectedYear) {
@@ -1419,9 +1623,10 @@
             const activeMonths = getActiveMonthsForYear(yr);
             const unpaidMonths = activeMonths.filter(idx => !getPaymentForMonth(c.id, idx, yr));
             const defaultAmt = Number(c.monthlyAmount) || getMonthlyAmount();
+            const todayIso = formatDateISO();
 
             if (unpaidMonths.length === 0) {
-                showToast(`All ${yr} months are already recorded for ${c.name}.`, 'info');
+                showToast(`All ${formatYearLabel(yr)} months are already recorded for ${c.name}.`, 'info');
                 return;
             }
 
@@ -1433,7 +1638,7 @@
                     <label class="flex items-center gap-2 p-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-brand-50 cursor-pointer text-xs font-bold text-slate-800">
                         <input type="checkbox" name="admin-pay-month" value="${idx}" ${checked ? 'checked' : ''}
                             class="w-4 h-4 accent-brand-700 rounded">
-                        <span>${MONTHS[idx].slice(0, 3)} ${yr}</span>
+                        <span>${escapeHtml(getShortMonthByYear(idx, yr))} ${yr}</span>
                     </label>
                 `;
             }).join('');
@@ -1446,8 +1651,8 @@
                 <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden animate-fade-in">
                     <div class="bg-brand-800 px-5 py-4 flex items-center justify-between text-white shrink-0">
                         <div>
-                            <h3 class="font-bold text-lg">Record Contribution</h3>
-                            <p class="text-xs text-brand-200">For ${escapeHtml(c.name)} (@${escapeHtml(c.username)}) • ${yr}</p>
+                            <h3 class="font-bold text-lg">Record Hijri Contribution</h3>
+                            <p class="text-xs text-brand-200">For ${escapeHtml(c.name)} (@${escapeHtml(c.username)}) • ${formatYearLabel(yr)}</p>
                         </div>
                         <button type="button" onclick="closeModal()" class="text-white/80 hover:text-white p-1">
                             <i class="fa-solid fa-xmark text-lg"></i>
@@ -1455,7 +1660,7 @@
                     </div>
                     <form onsubmit="handleAdminManualPayment(event, '${c.id}', ${yr})" class="p-5 overflow-y-auto space-y-3.5">
                         <div>
-                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1.5">Select Month(s) to Pay *</label>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1.5">Select Hijri Month(s) to Pay *</label>
                             <div class="grid grid-cols-3 gap-2">
                                 ${monthCheckboxes}
                             </div>
@@ -1483,9 +1688,13 @@
                             </div>
                             <div>
                                 <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Payment Date</label>
-                                <input id="adm-pay-date" type="date" required value="${formatDateISO()}"
+                                <input id="adm-pay-date" type="date" required value="${todayIso}" oninput="updateAdminHijriDatePreview(this.value)"
                                     class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm">
                             </div>
+                        </div>
+                        <div class="bg-brand-50 border border-brand-200 rounded-xl px-3 py-2 flex items-center justify-between text-xs">
+                            <span class="font-semibold text-brand-800"><i class="fa-solid fa-moon mr-1.5 text-brand-700"></i>Hijri Payment Date:</span>
+                            <span id="adm-hijri-date-preview" class="font-extrabold text-brand-900">${escapeHtml(formatPaymentDateHijri(todayIso))}</span>
                         </div>
                         <div>
                             <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Reference / Note (Optional)</label>
@@ -1509,7 +1718,7 @@
             const selectedMonths = checkedBoxes.map(cb => Number(cb.value)).sort((a, b) => a - b);
 
             if (selectedMonths.length === 0) {
-                showToast('Please select at least one month.', 'error');
+                showToast('Please select at least one Hijri month.', 'error');
                 return;
             }
 
@@ -1517,6 +1726,7 @@
             const method = document.getElementById('adm-pay-method').value || 'Cash';
             const status = document.getElementById('adm-pay-status').value || 'confirmed';
             const date = document.getElementById('adm-pay-date').value || formatDateISO();
+            const hijriDate = formatPaymentDateHijri(date);
             const rawRef = (document.getElementById('adm-pay-ref')?.value || '').trim();
             const txRef = rawRef || `ADMIN-${method.toUpperCase()}-${Date.now().toString().slice(-4)}`;
 
@@ -1531,7 +1741,8 @@
                     method,
                     txRef,
                     status,
-                    date
+                    date,
+                    hijriDate
                 }));
 
             if (newPayments.length === 0) {
@@ -1540,16 +1751,19 @@
             }
 
             const notifs = status === 'confirmed'
-                ? newPayments.map(p => ({
-                    id: generateId('n'),
-                    contributorId,
-                    type: 'confirmation',
-                    title: `${MONTHS[p.monthIndex]} ${p.year} Payment Confirmed`,
-                    message: `JazakAllah! Your contribution of ${formatCurrency(p.amount)} via ${p.method} (Ref: ${p.txRef}) has been recorded and approved by Admin.`,
-                    date: formatDateTimeNow(),
-                    createdAtMs: Date.now(),
-                    readBy: []
-                }))
+                ? newPayments.map(p => {
+                    const contrib = state.contributors.find(item => item.id === contributorId);
+                    return {
+                        id: generateId('n'),
+                        contributorId,
+                        type: 'confirmation',
+                        title: `${formatPaymentMonthLabel(p.monthIndex, p.year)} Payment Confirmed`,
+                        message: buildAutoApprovalMessage(p, contrib),
+                        date: formatDateTimeNow(),
+                        createdAtMs: Date.now(),
+                        readBy: []
+                    };
+                })
                 : [];
 
             try {
@@ -1570,7 +1784,8 @@
                 render();
 
                 if (status === 'confirmed') {
-                    openAdminPaymentConfirmedModal(newPayments[0].id);
+                    const autoResult = await triggerAutoApprovalMessage(newPayments[0].id);
+                    openAdminPaymentConfirmedModal(newPayments[0].id, autoResult.statusText);
                 } else {
                     openContributorDetailModal(contributorId);
                 }
@@ -1588,7 +1803,7 @@
                     await deleteDoc(getPublicDoc('payments', p.id));
                 }
                 state.payments = state.payments.filter(item => item.id !== paymentId);
-                showToast(`Removed ${MONTHS[p.monthIndex]} ${p.year} payment record.`, 'info');
+                showToast(`Removed ${formatPaymentMonthLabel(p.monthIndex, p.year)} payment record.`, 'info');
                 render();
                 if (contributorId) openContributorDetailModal(contributorId);
             } catch (err) {
@@ -1722,27 +1937,27 @@
         /* =========================================================
            7. ADMIN — APPROVALS, MESSAGING & WHATSAPP
         ========================================================= */
-        function openAdminPaymentConfirmedModal(paymentId) {
+        function openAdminPaymentConfirmedModal(paymentId, autoStatusText = '') {
             const p = state.payments.find(item => item.id === paymentId);
             if (!p) return;
             const c = state.contributors.find(item => item.id === p.contributorId);
             const receipt = formatReceiptText({
                 contributorName: c ? c.name : 'Contributor',
                 username: c ? c.username : '-',
-                monthsLabel: MONTHS[p.monthIndex],
-                year: p.year,
+                monthsLabel: getMonthNameByYear(p.monthIndex, p.year),
+                year: formatYearLabel(p.year),
                 totalAmount: p.amount,
                 method: p.method,
                 txRef: p.txRef,
-                date: p.date || formatDateTimeNow(),
+                date: formatPaymentDateHijri(p.date, p.hijriDate),
                 status: 'CONFIRMED'
             });
-            const waIntro = `Assalamu Alaikum ${c ? c.name : ''},\n\nYour Ashara Niyaaz payment receipt:\n\n`;
-            const waWebHref = buildWhatsAppUrl(c ? c.phone : '', waIntro + receipt);
-            const waAppHref = buildWhatsAppAppUrl(c ? c.phone : '', waIntro + receipt);
-            const emailSubject = `Ashara Niyaaz Payment CONFIRMED — ${c ? c.name : 'Member'} (${MONTHS[p.monthIndex]} ${p.year})`;
-            const emailIntro = `Assalamu Alaikum ${c ? c.name : ''},\n\nHere is your Ashara Niyaaz payment receipt:\n\n`;
-            const emailHref = buildEmailUrl(c ? c.email : '', emailSubject, emailIntro + receipt);
+            const customIntro = buildAutoApprovalMessage(p, c);
+            const fullMsg = `${customIntro}\n\n${receipt}`;
+            const waWebHref = buildWhatsAppUrl(c ? c.phone : '', fullMsg);
+            const waAppHref = buildWhatsAppAppUrl(c ? c.phone : '', fullMsg);
+            const emailSubject = `Ashara Niyaaz Payment CONFIRMED — ${c ? c.name : 'Member'} (${formatPaymentMonthLabel(p.monthIndex, p.year)})`;
+            const emailHref = buildEmailUrl(c ? c.email : '', emailSubject, fullMsg);
 
             openModal(`
                 <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden animate-fade-in">
@@ -1756,6 +1971,12 @@
                         </button>
                     </div>
                     <div class="p-5 overflow-y-auto space-y-3.5">
+                        ${autoStatusText ? `
+                            <div class="bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2.5 text-xs font-semibold text-emerald-800 flex items-center gap-2">
+                                <i class="fa-solid fa-wand-magic-sparkles text-emerald-600"></i>
+                                <span>${escapeHtml(autoStatusText)}</span>
+                            </div>
+                        ` : ''}
                         <div class="bg-brand-50 border border-brand-200 rounded-xl p-3 text-xs text-brand-900 space-y-1">
                             <p><i class="fa-brands fa-whatsapp text-emerald-600 mr-1.5"></i><strong>WhatsApp:</strong> ${escapeHtml(c && c.phone ? c.phone : 'Not saved (you can pick contact in WhatsApp)')}</p>
                             <p><i class="fa-solid fa-envelope text-blue-600 mr-1.5"></i><strong>Email:</strong> ${escapeHtml(c && c.email ? c.email : 'Not saved (you can enter email in mail app)')}</p>
@@ -1800,12 +2021,13 @@
         async function confirmPayment(paymentId) {
             const p = state.payments.find(item => item.id === paymentId);
             if (!p) return;
+            const c = state.contributors.find(item => item.id === p.contributorId);
             const notif = {
                 id: generateId('n'),
                 contributorId: p.contributorId,
                 type: 'confirmation',
-                title: `${MONTHS[p.monthIndex]} ${p.year} Payment Confirmed`,
-                message: `JazakAllah! Your contribution of ${formatCurrency(p.amount)} via ${p.method} (Ref: ${p.txRef}) has been confirmed by Admin.`,
+                title: `${formatPaymentMonthLabel(p.monthIndex, p.year)} Payment Confirmed`,
+                message: buildAutoApprovalMessage(p, c),
                 date: formatDateTimeNow(),
                 createdAtMs: Date.now(),
                 readBy: []
@@ -1821,9 +2043,10 @@
                 if (!state.notifications.some(item => item.id === notif.id)) {
                     state.notifications.unshift(notif);
                 }
-                showToast('Payment confirmed! Send the receipt via WhatsApp or Email.', 'success');
+                showToast('Payment approved! Automatic confirmation message triggered.', 'success');
                 render();
-                openAdminPaymentConfirmedModal(p.id);
+                const autoResult = await triggerAutoApprovalMessage(p.id);
+                openAdminPaymentConfirmedModal(p.id, autoResult.statusText);
             } catch (err) {
                 console.error('Confirm payment error:', err);
                 showToast('Could not confirm payment.', 'error');
@@ -1876,7 +2099,7 @@
                         <div>
                             <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Message *</label>
                             <textarea id="msg-body" rows="3" required
-                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">Assalamu Alaikum! Please submit your ${MONTHS[CURRENT_MONTH_INDEX]} ${state.selectedYear} Ashara Niyaaz contribution (${formatCurrency(getMonthlyAmount())}) via GPay/UPI.</textarea>
+                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">Assalamu Alaikum! Please submit your ${HIJRI_MONTHS[CURRENT_HIJRI_MONTH_INDEX]} ${formatYearLabel(state.selectedYear)} Ashara Niyaaz contribution (${formatCurrency(getMonthlyAmount())}) via GPay/UPI.</textarea>
                         </div>
                         <div class="flex gap-3 pt-1">
                             <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-semibold text-sm">Cancel</button>
@@ -1924,10 +2147,10 @@
             if (!c) return;
             const unpaid = getUnpaidPastOrCurrentMonths(c.id, state.selectedYear);
             const monthList = unpaid.length > 0
-                ? unpaid.map(m => MONTHS[m]).join(', ')
-                : MONTHS[CURRENT_MONTH_INDEX];
+                ? unpaid.map(m => getMonthNameByYear(m, state.selectedYear)).join(', ')
+                : HIJRI_MONTHS[CURRENT_HIJRI_MONTH_INDEX];
             const totalDue = (unpaid.length || 1) * getMonthlyAmount();
-            const msg = `Assalamu Alaikum ${c.name},\n\nGentle reminder for your *Ashara Niyaaz* contribution (${monthList} ${state.selectedYear}): *${formatCurrency(totalDue)}*.\n\nGPay / UPI ID: ${state.adminConfig.upiId}\nApp Link: ${window.location.href}\n\nJazakAllah Khair!`;
+            const msg = `Assalamu Alaikum ${c.name},\n\nGentle reminder for your *Ashara Niyaaz* contribution (${monthList} ${formatYearLabel(state.selectedYear)}): *${formatCurrency(totalDue)}*.\n\nGPay / UPI ID: ${state.adminConfig.upiId}\nApp Link: ${window.location.href}\n\nJazakAllah Khair!`;
             openWhatsApp(c.phone, msg);
         }
 
@@ -1948,14 +2171,14 @@
         function exportCSVReport() {
             const yr = state.selectedYear;
             const activeMonths = getActiveMonthsForYear(yr);
-            const headers = ['Name', 'Username', 'Phone', 'Email', ...activeMonths.map(idx => `${MONTHS[idx].slice(0, 3)} ${yr}`), `Total Confirmed (${yr})`];
+            const headers = ['Name', 'Username', 'Phone', 'Email', ...activeMonths.map(idx => `${getShortMonthByYear(idx, yr)} ${formatYearLabel(yr)}`), `Total Confirmed (${formatYearLabel(yr)})`];
             const rows = state.contributors.map(c => {
                 let total = 0;
                 const monthCells = activeMonths.map((idx) => {
                     const p = getPaymentForMonth(c.id, idx, yr);
                     if (p && p.status === 'confirmed') {
                         total += Number(p.amount || 0);
-                        return `Paid (${p.amount})`;
+                        return `Paid (${p.amount} | ${formatPaymentDateHijri(p.date, p.hijriDate)})`;
                     }
                     if (p && p.status === 'pending') return 'Pending';
                     return 'Unpaid';
@@ -1971,10 +2194,10 @@
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `Ashara_Niyaaz_${yr}.csv`;
+            a.download = `Ashara_Niyaaz_${yr}_AH.csv`;
             a.click();
             URL.revokeObjectURL(url);
-            showToast(`Exported Excel/CSV report for ${yr}.`, 'success');
+            showToast(`Exported Excel/CSV report for ${formatYearLabel(yr)}.`, 'success');
         }
 
         function exportPDFReport() {
@@ -2001,10 +2224,10 @@
                 return;
             }
             w.document.write(`
-                <html><head><title>Ashara Niyaaz Report ${yr}</title></head>
+                <html><head><title>Ashara Niyaaz Report ${formatYearLabel(yr)}</title></head>
                 <body style="font-family:Inter,Arial,sans-serif;padding:24px;color:#0f172a;">
-                    <h2 style="margin:0 0 4px;">Ashara Niyaaz — Contribution Report (${yr})</h2>
-                    <p style="margin:0 0 16px;color:#475569;font-size:12px;">Generated on ${escapeHtml(formatDateTimeNow())}</p>
+                    <h2 style="margin:0 0 4px;">Ashara Niyaaz — Hijri Contribution Report (${formatYearLabel(yr)})</h2>
+                    <p style="margin:0 0 16px;color:#475569;font-size:12px;">Generated on ${escapeHtml(TODAY_HIJRI.formatted)} (${escapeHtml(formatDateTimeNow())})</p>
                     <table style="width:100%;border-collapse:collapse;font-size:13px;">
                         <thead>
                             <tr style="background:#f1f5f9;">
@@ -2032,7 +2255,12 @@
                 adminPhone: (document.getElementById('set-admin-phone')?.value || '').trim(),
                 adminEmail: (document.getElementById('set-admin-email')?.value || '').trim(),
                 monthlyAmount: Number(document.getElementById('set-monthly-amt').value) || 500,
-                customQrImage: state.adminConfig.customQrImage || ''
+                customQrImage: state.adminConfig.customQrImage || '',
+                autoNotifyChannel: document.getElementById('set-auto-channel')?.value || 'whatsapp',
+                autoApprovalTemplate: (document.getElementById('set-auto-template')?.value || '').trim() || DEFAULT_ADMIN_CONFIG.autoApprovalTemplate,
+                emailJsServiceId: (document.getElementById('set-ejs-service')?.value || '').trim(),
+                emailJsTemplateId: (document.getElementById('set-ejs-template')?.value || '').trim(),
+                emailJsPublicKey: (document.getElementById('set-ejs-key')?.value || '').trim()
             };
 
             try {
@@ -2174,9 +2402,9 @@
             const perMonth = getMonthlyAmount();
             const yr = state.selectedYear;
             const unpaid = getUnpaidPastOrCurrentMonths(state.currentUser.id, yr);
-            const suggestedMonths = unpaid.length > 0 ? [unpaid[0]] : [CURRENT_MONTH_INDEX];
+            const suggestedMonths = unpaid.length > 0 ? [unpaid[0]] : [CURRENT_HIJRI_MONTH_INDEX];
             const amount = perMonth;
-            const note = `Ashara Niyaaz ${MONTHS[suggestedMonths[0]].slice(0, 3)} ${yr}`;
+            const note = `Ashara Niyaaz ${getShortMonthByYear(suggestedMonths[0], yr)} ${yr} AH`;
             const upiLink = buildUpiPaymentLink(amount, note, 'UPI');
             const gpayLink = buildUpiPaymentLink(amount, note, 'GPay');
 
@@ -2259,12 +2487,14 @@
 
             const perMonth = getMonthlyAmount();
             const totalAmount = state.activeModalMonths.length * perMonth;
-            const monthNames = state.activeModalMonths.map(m => MONTHS[m].slice(0, 3)).join(', ');
-            const note = `Ashara Niyaaz ${monthNames} ${state.activeModalYear}`;
+            const monthNames = state.activeModalMonths.map(m => getMonthNameByYear(m, state.activeModalYear)).join(', ');
+            const shortMonthNames = state.activeModalMonths.map(m => getShortMonthByYear(m, state.activeModalYear)).join(', ');
+            const note = `Ashara Niyaaz ${shortMonthNames} ${formatYearLabel(state.activeModalYear)}`;
             const activeMethod = PAYMENT_METHODS.find(m => m.id === state.selectedPaymentMethod) || PAYMENT_METHODS[0];
             const directAppLink = buildUpiPaymentLink(totalAmount, note, activeMethod.id);
             const gpayDirectLink = buildUpiPaymentLink(totalAmount, note, 'GPay');
             const genericUpiLink = buildUpiPaymentLink(totalAmount, note, 'UPI');
+            const todayHijriLabel = getHijriParts(new Date()).formatted;
 
             const methodButtons = PAYMENT_METHODS.map(m => `
                 <button type="button" onclick="selectPaymentMethod('${m.id}')"
@@ -2280,8 +2510,9 @@
                 <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden animate-fade-in">
                     <div class="bg-brand-800 px-5 py-4 flex items-center justify-between text-white shrink-0">
                         <div>
-                            <h3 class="font-bold text-lg">Submit Contribution</h3>
-                            <p class="text-xs text-brand-200">${escapeHtml(monthNames)} ${state.activeModalYear} • ${formatCurrency(totalAmount)}</p>
+                            <h3 class="font-bold text-lg">Submit Hijri Contribution</h3>
+                            <p class="text-xs text-brand-200">${escapeHtml(monthNames)} ${formatYearLabel(state.activeModalYear)} • ${formatCurrency(totalAmount)}</p>
+                            <p class="text-[11px] text-gold-300 mt-0.5"><i class="fa-solid fa-moon mr-1"></i>Hijri Date: ${escapeHtml(todayHijriLabel)}</p>
                         </div>
                         <button type="button" onclick="closeModal()" class="text-white/80 hover:text-white p-1">
                             <i class="fa-solid fa-xmark text-lg"></i>
@@ -2368,6 +2599,7 @@
             const txRef = txRefInput || `${method.toUpperCase()}-${Date.now().toString().slice(-5)}`;
             const perMonth = getMonthlyAmount();
             const dateStr = formatDateISO();
+            const hijriDateStr = getHijriParts(new Date()).formatted;
             const submittedMonths = [...state.activeModalMonths];
 
             const newPayments = submittedMonths
@@ -2381,7 +2613,8 @@
                     method,
                     txRef,
                     status: 'pending',
-                    date: dateStr
+                    date: dateStr,
+                    hijriDate: hijriDateStr
                 }));
 
             if (newPayments.length === 0) {
@@ -2559,7 +2792,7 @@
                             </form>
 
                             <p class="text-center text-[11px] text-slate-400">
-                                Monthly contribution window: <strong>1st – 5th</strong> of every month
+                                Monthly contribution window: <strong>1st – 5th</strong> of every Hijri month
                             </p>
                         </div>
                     </div>
@@ -2594,12 +2827,18 @@
                 cells.push(`<div class="min-h-[68px] sm:min-h-[80px] rounded-xl bg-slate-50/50 border border-slate-100/70"></div>`);
             }
 
+            const isHijriOnly = state.calendarMode === 'hijri';
+            const showGreg = state.calendarMode === 'both' || state.calendarMode === 'gregorian';
+            const showHijri = state.calendarMode === 'both' || state.calendarMode === 'hijri';
+
             for (let day = 1; day <= daysInMonth; day++) {
                 const dateObj = new Date(y, m, day);
                 const iso = formatDateISO(dateObj);
                 const isToday = y === CURRENT_YEAR && m === CURRENT_MONTH_INDEX && day === CURRENT_DAY;
-                const isDueDay = day >= 1 && day <= 5;
                 const hijri = getHijriParts(dateObj);
+                const isDueDay = state.calendarMode === 'gregorian'
+                    ? (day >= 1 && day <= 5)
+                    : (hijri.dayNum >= 1 && hijri.dayNum <= 5);
                 const dayPayments = paymentsByDate[iso] || [];
 
                 let cellStyle = 'bg-white border-slate-200';
@@ -2609,20 +2848,24 @@
                     cellStyle = 'bg-amber-50/80 border-amber-200';
                 }
 
-                const showGreg = state.calendarMode === 'both' || state.calendarMode === 'gregorian';
-                const showHijri = state.calendarMode === 'both' || state.calendarMode === 'hijri';
-
                 cells.push(`
                     <div class="min-h-[68px] sm:min-h-[80px] rounded-xl border p-1.5 sm:p-2 flex flex-col justify-between transition ${cellStyle}">
                         <div class="flex items-start justify-between gap-1">
-                            ${showGreg ? `<span class="text-xs sm:text-sm font-extrabold leading-none ${isToday ? 'text-white' : 'text-slate-900'}">${day}</span>` : '<span></span>'}
+                            ${isHijriOnly
+                                ? `<span class="text-xs sm:text-sm font-extrabold leading-none ${isToday ? 'text-white' : 'text-brand-800'}">${escapeHtml(hijri.day)}</span>`
+                                : (showGreg ? `<span class="text-xs sm:text-sm font-extrabold leading-none ${isToday ? 'text-white' : 'text-slate-900'}">${day}</span>` : '<span></span>')
+                            }
                             ${isDueDay ? `<span class="text-[9px] font-bold px-1 rounded ${isToday ? 'bg-white/20 text-white' : 'bg-amber-200/80 text-amber-900'}">Due</span>` : ''}
                         </div>
-                        ${showHijri && hijri.day ? `
+                        ${isHijriOnly ? `
                             <div class="text-[9px] sm:text-[10px] font-semibold leading-tight truncate ${isToday ? 'text-brand-100' : 'text-brand-700'}">
-                                ${escapeHtml(hijri.day)} ${escapeHtml(hijri.month.slice(0, 6))}
+                                ${escapeHtml(hijri.monthShort)}
                             </div>
-                        ` : ''}
+                        ` : (showHijri && hijri.day ? `
+                            <div class="text-[9px] sm:text-[10px] font-semibold leading-tight truncate ${isToday ? 'text-brand-100' : 'text-brand-700'}">
+                                ${escapeHtml(hijri.day)} ${escapeHtml(hijri.monthShort)}
+                            </div>
+                        ` : '')}
                         ${dayPayments.length > 0 ? `
                             <div class="flex items-center gap-1 mt-0.5">
                                 <span class="w-1.5 h-1.5 rounded-full ${isToday ? 'bg-gold-300' : 'bg-emerald-500'}"></span>
@@ -2638,8 +2881,16 @@
                     <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3">
                         <div class="flex flex-wrap items-center justify-between gap-3">
                             <div>
-                                <h2 class="text-lg font-extrabold text-slate-900">${MONTHS[m]} ${y}</h2>
-                                ${hijriSpan ? `<p class="text-xs font-semibold text-brand-700"><i class="fa-solid fa-moon mr-1"></i>${escapeHtml(hijriSpan)}</p>` : ''}
+                                <h2 class="text-lg font-extrabold text-slate-900">
+                                    ${state.calendarMode === 'gregorian'
+                                        ? `${MONTHS[m]} ${y}`
+                                        : (hijriSpan ? escapeHtml(hijriSpan) : `${MONTHS[m]} ${y}`)}
+                                </h2>
+                                <p class="text-xs font-semibold text-brand-700">
+                                    ${state.calendarMode === 'gregorian'
+                                        ? '<i class="fa-solid fa-calendar-days mr-1"></i>Gregorian Calendar'
+                                        : `<i class="fa-solid fa-moon mr-1"></i>Hijri Calendar • ${MONTHS[m]} ${y}`}
+                                </p>
                             </div>
                             <div class="flex flex-wrap items-center gap-1.5">
                                 <select onchange="setCalendarMonthYear(this.value, ${y})"
@@ -2664,22 +2915,22 @@
 
                         <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
                             <div class="inline-flex rounded-xl bg-slate-100 p-1 gap-1">
+                                <button type="button" onclick="setCalendarMode('hijri')"
+                                    class="px-3 py-1.5 rounded-lg text-xs font-bold transition ${state.calendarMode === 'hijri' ? 'bg-white text-brand-800 shadow-xs' : 'text-slate-600'}">
+                                    Hijri (Default)
+                                </button>
                                 <button type="button" onclick="setCalendarMode('both')"
                                     class="px-3 py-1.5 rounded-lg text-xs font-bold transition ${state.calendarMode === 'both' ? 'bg-white text-brand-800 shadow-xs' : 'text-slate-600'}">
-                                    Dual (Gregorian + Hijri)
+                                    Dual (Hijri + Greg)
                                 </button>
                                 <button type="button" onclick="setCalendarMode('gregorian')"
                                     class="px-3 py-1.5 rounded-lg text-xs font-bold transition ${state.calendarMode === 'gregorian' ? 'bg-white text-brand-800 shadow-xs' : 'text-slate-600'}">
                                     Gregorian
                                 </button>
-                                <button type="button" onclick="setCalendarMode('hijri')"
-                                    class="px-3 py-1.5 rounded-lg text-xs font-bold transition ${state.calendarMode === 'hijri' ? 'bg-white text-brand-800 shadow-xs' : 'text-slate-600'}">
-                                    Hijri
-                                </button>
                             </div>
                             <div class="text-[11px] text-slate-500">
-                                Today: <strong>${TODAY.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</strong>
-                                ${todayHijri.formatted ? ` • <span class="text-brand-700 font-semibold">${escapeHtml(todayHijri.formatted)}</span>` : ''}
+                                Today: <strong class="text-brand-800">${escapeHtml(todayHijri.formatted)}</strong>
+                                ${state.calendarMode !== 'hijri' ? ` • <span>${TODAY.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span>` : ''}
                             </div>
                         </div>
                     </div>
@@ -2693,7 +2944,7 @@
                         </div>
                         <div class="flex flex-wrap items-center gap-4 pt-3 mt-3 border-t border-slate-100 text-[11px] text-slate-500">
                             <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-brand-700 inline-block"></span> Today</span>
-                            <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-amber-100 border border-amber-300 inline-block"></span> 1st–5th Due Window</span>
+                            <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-amber-100 border border-amber-300 inline-block"></span> 1st–5th ${state.calendarMode === 'gregorian' ? 'Due' : 'Hijri Due'} Window</span>
                             <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-emerald-500 inline-block"></span> Payment Logged</span>
                         </div>
                     </div>
@@ -2709,7 +2960,7 @@
             const totalCollected = confirmedYear.reduce((s, p) => s + Number(p.amount || 0), 0);
             const expectedMonth = state.contributors.length * getMonthlyAmount();
             const currentMonthConfirmed = state.payments.filter(
-                p => Number(p.year) === yr && Number(p.monthIndex) === CURRENT_MONTH_INDEX && p.status === 'confirmed'
+                p => Number(p.year) === yr && Number(p.monthIndex) === CURRENT_HIJRI_MONTH_INDEX && p.status === 'confirmed'
             ).length;
 
             let tabContent = '';
@@ -2725,12 +2976,13 @@
                     const cYearConfirmed = confirmedYear.filter(p => p.contributorId === c.id && activeMonths.includes(Number(p.monthIndex)));
                     const cTotal = cYearConfirmed.reduce((s, p) => s + Number(p.amount || 0), 0);
                     const monthPills = activeMonths.map((idx) => {
-                        const mName = MONTHS[idx];
+                        const mName = getMonthNameByYear(idx, yr);
+                        const mShort = getShortMonthByYear(idx, yr);
                         const p = getPaymentForMonth(c.id, idx, yr);
                         let cls = 'bg-slate-100 text-slate-400';
                         if (p && p.status === 'confirmed') cls = 'bg-emerald-500 text-white';
                         else if (p && p.status === 'pending') cls = 'bg-amber-400 text-slate-900';
-                        return `<span title="${mName} ${yr}" class="w-7 h-6 rounded-md text-[10px] font-bold flex items-center justify-center ${cls}">${mName.slice(0, 3)}</span>`;
+                        return `<span title="${escapeHtml(mName)} ${formatYearLabel(yr)}" class="px-1.5 h-6 rounded-md text-[10px] font-bold flex items-center justify-center ${cls}">${escapeHtml(mShort)}</span>`;
                     }).join('');
 
                     return `
@@ -2742,7 +2994,7 @@
                                 </div>
                                 <div class="text-right">
                                     <p class="text-sm font-extrabold text-brand-700">${formatCurrency(cTotal)}</p>
-                                    <p class="text-[11px] text-slate-500">${cYearConfirmed.length}/${activeMonths.length} months (${yr})</p>
+                                    <p class="text-[11px] text-slate-500">${cYearConfirmed.length}/${activeMonths.length} months (${formatYearLabel(yr)})</p>
                                 </div>
                             </div>
                             <div class="flex flex-wrap gap-1">${monthPills}</div>
@@ -2776,7 +3028,7 @@
                                     class="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 flex items-center justify-center">
                                     <i class="fa-solid fa-chevron-left text-xs"></i>
                                 </button>
-                                <span class="px-3 font-extrabold text-base text-slate-900">${yr}</span>
+                                <span class="px-3 font-extrabold text-base text-slate-900">${formatYearLabel(yr)}</span>
                                 <button type="button" onclick="changeSelectedYear(1)" class="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center">
                                     <i class="fa-solid fa-chevron-right text-xs"></i>
                                 </button>
@@ -2800,11 +3052,11 @@
                                 <p class="text-2xl font-extrabold text-slate-900 mt-1">${state.contributors.length}</p>
                             </div>
                             <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
-                                <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Collected (${yr})</p>
+                                <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Collected (${formatYearLabel(yr)})</p>
                                 <p class="text-2xl font-extrabold text-brand-700 mt-1">${formatCurrency(totalCollected)}</p>
                             </div>
                             <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
-                                <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">${MONTHS[CURRENT_MONTH_INDEX].slice(0, 3)} Paid</p>
+                                <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">${escapeHtml(HIJRI_MONTHS_SHORT[CURRENT_HIJRI_MONTH_INDEX])} Paid</p>
                                 <p class="text-2xl font-extrabold text-emerald-700 mt-1">${currentMonthConfirmed}/${state.contributors.length}</p>
                             </div>
                             <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
@@ -2846,11 +3098,11 @@
                                             <div>
                                                 <div class="flex flex-wrap items-center gap-2">
                                                     <span class="font-bold text-sm text-slate-900">${escapeHtml(c ? c.name : 'Member')}</span>
-                                                    <span class="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${MONTHS[p.monthIndex]} ${p.year}</span>
+                                                    <span class="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${escapeHtml(formatPaymentMonthLabel(p.monthIndex, p.year))}</span>
                                                     <span class="text-sm font-extrabold text-brand-700">${formatCurrency(p.amount)}</span>
                                                 </div>
                                                 <p class="text-xs text-slate-500 mt-1">
-                                                    Via <strong>${escapeHtml(p.method)}</strong> • Ref: <span class="font-mono font-semibold text-slate-700">${escapeHtml(p.txRef)}</span> • ${escapeHtml(p.date)}
+                                                    Via <strong>${escapeHtml(p.method)}</strong> • Ref: <span class="font-mono font-semibold text-slate-700">${escapeHtml(p.txRef)}</span> • <i class="fa-solid fa-moon text-brand-600 mr-0.5"></i>${escapeHtml(formatPaymentDateHijri(p.date, p.hijriDate))}
                                                 </p>
                                             </div>
                                             <div class="flex items-center gap-2">
@@ -2899,11 +3151,11 @@
                                                 <div>
                                                     <div class="flex flex-wrap items-center gap-2">
                                                         <span class="font-bold text-sm text-slate-900">${escapeHtml(c ? c.name : 'Member')}</span>
-                                                        <span class="text-xs font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">${MONTHS[p.monthIndex]} ${p.year}</span>
+                                                        <span class="text-xs font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">${escapeHtml(formatPaymentMonthLabel(p.monthIndex, p.year))}</span>
                                                         <span class="text-sm font-extrabold text-brand-700">${formatCurrency(p.amount)}</span>
                                                     </div>
                                                     <p class="text-xs text-slate-500 mt-0.5">
-                                                        Via <strong>${escapeHtml(p.method)}</strong> • Ref: <span class="font-mono font-semibold text-slate-700">${escapeHtml(p.txRef)}</span> • ${escapeHtml(p.date)}
+                                                        Via <strong>${escapeHtml(p.method)}</strong> • Ref: <span class="font-mono font-semibold text-slate-700">${escapeHtml(p.txRef)}</span> • <i class="fa-solid fa-moon text-brand-600 mr-0.5"></i>${escapeHtml(formatPaymentDateHijri(p.date, p.hijriDate))}
                                                     </p>
                                                 </div>
                                                 <div class="flex flex-wrap items-center gap-1.5">
@@ -3003,6 +3255,52 @@
                                         class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 outline-none text-sm font-bold">
                                 </div>
                             </div>
+
+                            <div class="pt-4 border-t border-slate-100 space-y-3">
+                                <div>
+                                    <h3 class="text-sm font-bold text-slate-900">
+                                        <i class="fa-solid fa-wand-magic-sparkles text-brand-700 mr-1.5"></i>Auto-Message After Payment Approval
+                                    </h3>
+                                    <p class="text-xs text-slate-500 mt-0.5">
+                                        Automatically notifies the contributor right after you approve their payment.
+                                    </p>
+                                </div>
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <div>
+                                        <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Auto-Send Channel</label>
+                                        <select id="set-auto-channel" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold">
+                                            <option value="whatsapp" ${(state.adminConfig.autoNotifyChannel || 'whatsapp') === 'whatsapp' ? 'selected' : ''}>Auto-Open WhatsApp + In-App Alert</option>
+                                            <option value="email" ${state.adminConfig.autoNotifyChannel === 'email' ? 'selected' : ''}>Auto-Open Email + In-App Alert</option>
+                                            <option value="inapp" ${state.adminConfig.autoNotifyChannel === 'inapp' ? 'selected' : ''}>In-App Alert Only</option>
+                                        </select>
+                                    </div>
+                                    <div class="bg-brand-50 border border-brand-100 rounded-xl p-2.5 text-[11px] text-brand-800 flex items-center">
+                                        <span>Placeholders: <strong class="font-mono">{name} {month} {year} {amount} {method} {ref}</strong></span>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Auto-Approval Message Template</label>
+                                    <textarea id="set-auto-template" rows="3"
+                                        class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 outline-none text-xs leading-relaxed">${escapeHtml(state.adminConfig.autoApprovalTemplate || DEFAULT_ADMIN_CONFIG.autoApprovalTemplate)}</textarea>
+                                </div>
+                                <details class="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                                    <summary class="text-xs font-bold text-slate-700 cursor-pointer">
+                                        <i class="fa-solid fa-envelope-circle-check text-blue-600 mr-1"></i> Optional: 100% Background Auto-Email (EmailJS)
+                                    </summary>
+                                    <p class="text-[11px] text-slate-500 mt-1.5 mb-2.5">
+                                        Add your free EmailJS keys below to automatically email contributors in the background with zero extra clicks whenever you tap Approve.
+                                    </p>
+                                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                        <input id="set-ejs-service" type="text" value="${escapeHtml(state.adminConfig.emailJsServiceId || '')}" placeholder="EmailJS Service ID"
+                                            class="px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-mono">
+                                        <input id="set-ejs-template" type="text" value="${escapeHtml(state.adminConfig.emailJsTemplateId || '')}" placeholder="EmailJS Template ID"
+                                            class="px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-mono">
+                                        <input id="set-ejs-key" type="text" value="${escapeHtml(state.adminConfig.emailJsPublicKey || '')}" placeholder="EmailJS Public Key"
+                                            class="px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-mono">
+                                    </div>
+                                </details>
+                            </div>
+
                             <button type="submit" class="px-5 py-2.5 rounded-xl bg-brand-700 hover:bg-brand-800 text-white font-bold text-sm shadow-xs">
                                 <i class="fa-solid fa-floppy-disk mr-1.5"></i> Save Settings
                             </button>
@@ -3117,8 +3415,8 @@
             const totalConfirmed = myPayments.filter(p => p.status === 'confirmed').reduce((s, p) => s + Number(p.amount || 0), 0);
             const unreadCount = getUnreadNotificationCount(uid);
             const showPasswordPrompt = me && me.passwordChanged === false;
-            const currentMonthPayment = getPaymentForMonth(uid, CURRENT_MONTH_INDEX, CURRENT_YEAR);
-            const isDueWindow = CURRENT_DAY >= 1 && CURRENT_DAY <= 5;
+            const currentMonthPayment = getPaymentForMonth(uid, CURRENT_HIJRI_MONTH_INDEX, CURRENT_HIJRI_YEAR);
+            const isDueWindow = CURRENT_HIJRI_DAY >= 1 && CURRENT_HIJRI_DAY <= 5;
             const unpaidPastOrCurrent = getUnpaidPastOrCurrentMonths(uid, yr);
 
             let tabContent = '';
@@ -3126,12 +3424,12 @@
             if (state.contributorTab === 'tracker') {
                 const activeMonths = getActiveMonthsForYear(yr);
                 const monthCards = activeMonths.map((idx) => {
-                    const mName = MONTHS[idx];
+                    const mName = getMonthNameByYear(idx, yr);
+                    const mShort = getShortMonthByYear(idx, yr);
                     const payment = getPaymentForMonth(uid, idx, yr);
                     const isSelected = state.selectedMonthsForPayment.includes(idx);
-                    const isPast = yr < CURRENT_YEAR || (yr === CURRENT_YEAR && idx < CURRENT_MONTH_INDEX);
-                    const isCurrent = yr === CURRENT_YEAR && idx === CURRENT_MONTH_INDEX;
-                    const hijriSpan = getHijriMonthSpan(yr, idx);
+                    const isPast = yr < CURRENT_HIJRI_YEAR || (yr === CURRENT_HIJRI_YEAR && idx < CURRENT_HIJRI_MONTH_INDEX);
+                    const isCurrent = yr === CURRENT_HIJRI_YEAR && idx === CURRENT_HIJRI_MONTH_INDEX;
 
                     let cardStyle = 'bg-white border-slate-200 hover:border-brand-400';
                     let badge = '';
@@ -3140,7 +3438,7 @@
                     if (payment && payment.status === 'confirmed') {
                         cardStyle = 'bg-emerald-50/80 border-emerald-200';
                         badge = `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700"><i class="fa-solid fa-check mr-1"></i>Paid</span>`;
-                        actionLabel = `Confirmed (${escapeHtml(payment.method)})`;
+                        actionLabel = `${formatPaymentDateHijri(payment.date, payment.hijriDate)}`;
                     } else if (payment && payment.status === 'pending') {
                         cardStyle = 'bg-amber-50/80 border-amber-200';
                         badge = `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800"><i class="fa-solid fa-clock mr-1"></i>Pending</span>`;
@@ -3167,13 +3465,13 @@
                             class="text-left rounded-2xl border p-3.5 transition flex flex-col justify-between gap-2.5 ${cardStyle} ${isClickable ? 'cursor-pointer active:scale-[0.98]' : 'cursor-default'}">
                             <div class="flex items-start justify-between gap-1.5">
                                 <div class="min-w-0">
-                                    <p class="font-extrabold text-sm text-slate-900">${mName}</p>
-                                    ${hijriSpan ? `<p class="text-[10px] font-semibold text-brand-700 truncate">${escapeHtml(hijriSpan)}</p>` : ''}
+                                    <p class="font-extrabold text-sm text-slate-900 leading-snug">${escapeHtml(mName)}</p>
+                                    <p class="text-[10px] font-semibold text-brand-700 truncate">${formatYearLabel(yr)} • Due: 1st–5th ${escapeHtml(mShort)}</p>
                                 </div>
                                 ${badge}
                             </div>
                             <div class="pt-1 border-t border-slate-100/80">
-                                <p class="text-[11px] font-semibold text-slate-500 truncate">${actionLabel}</p>
+                                <p class="text-[11px] font-semibold text-slate-500 truncate">${escapeHtml(actionLabel)}</p>
                             </div>
                         </button>
                     `;
@@ -3184,15 +3482,15 @@
                         <div class="bg-gradient-to-r from-brand-800 to-brand-700 text-white rounded-2xl p-4 sm:p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                             <div>
                                 <p class="text-[11px] font-bold uppercase tracking-wider text-gold-300 mb-1">
-                                    <i class="fa-solid fa-calendar-check mr-1"></i> Monthly Window: 1st – 5th
+                                    <i class="fa-solid fa-moon mr-1"></i> Today: ${escapeHtml(TODAY_HIJRI.formatted)} • Window: 1st–5th Hijri
                                 </p>
                                 <h2 class="text-lg font-extrabold">
                                     ${currentMonthPayment
-                                        ? `${MONTHS[CURRENT_MONTH_INDEX]} ${CURRENT_YEAR} ${currentMonthPayment.status === 'confirmed' ? 'Confirmed!' : 'Submitted (Pending)'}`
-                                        : (isDueWindow ? `${MONTHS[CURRENT_MONTH_INDEX]} Contribution Open Now!` : `Pay Pending or Advance Months Anytime`)}
+                                        ? `${HIJRI_MONTHS[CURRENT_HIJRI_MONTH_INDEX]} ${CURRENT_HIJRI_YEAR} AH ${currentMonthPayment.status === 'confirmed' ? 'Confirmed!' : 'Submitted (Pending)'}`
+                                        : (isDueWindow ? `${HIJRI_MONTHS[CURRENT_HIJRI_MONTH_INDEX]} Contribution Open Now!` : `Pay Pending or Advance Hijri Months`)}
                                 </h2>
                                 <p class="text-xs text-brand-100 mt-1">
-                                    Switch years below or tap any unpaid month to pay ${formatCurrency(perMonth)} via QR Code, GPay, PhonePe, Paytm, or UPI.
+                                    Switch Hijri years below or tap any unpaid Hijri month to pay ${formatCurrency(perMonth)} via QR Code, GPay, PhonePe, Paytm, or UPI.
                                 </p>
                             </div>
                             <div class="flex flex-wrap items-center gap-2 shrink-0">
@@ -3205,7 +3503,7 @@
                                     <button type="button" onclick="openPaymentModal([${unpaidPastOrCurrent.join(',')}], ${yr})"
                                         class="px-4 py-3 rounded-xl bg-gold-500 hover:bg-gold-600 text-slate-950 font-extrabold text-xs sm:text-sm shadow-sm whitespace-nowrap transition">
                                         <i class="fa-brands fa-google-pay text-base mr-1"></i>
-                                        Pay ${yr} Due (${formatCurrency(unpaidPastOrCurrent.length * perMonth)})
+                                        Pay ${formatYearLabel(yr)} Due (${formatCurrency(unpaidPastOrCurrent.length * perMonth)})
                                     </button>
                                 ` : ''}
                             </div>
@@ -3214,14 +3512,14 @@
                         <div class="flex items-center justify-between bg-white rounded-2xl border border-slate-200 p-3 shadow-xs">
                             <button type="button" onclick="changeSelectedYear(-1)" ${yr <= TRACKING_START_YEAR ? 'disabled' : ''}
                                 class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed text-slate-700 text-xs font-bold">
-                                <i class="fa-solid fa-chevron-left mr-1"></i> ${yr - 1}
+                                <i class="fa-solid fa-chevron-left mr-1"></i> ${yr - 1} AH
                             </button>
                             <div class="text-center">
-                                <p class="text-base font-extrabold text-slate-900">${yr} Tracker</p>
-                                <p class="text-[11px] text-slate-500">${yr === TRACKING_START_YEAR ? 'Starts from June 2026' : 'Tap months to select &amp; pay'}</p>
+                                <p class="text-base font-extrabold text-slate-900">${formatYearLabel(yr)} Hijri Tracker</p>
+                                <p class="text-[11px] text-slate-500">Muharram – Dhu al-Hijjah • Tap months to pay</p>
                             </div>
                             <button type="button" onclick="changeSelectedYear(1)" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">
-                                ${yr + 1} <i class="fa-solid fa-chevron-right ml-1"></i>
+                                ${yr + 1} AH <i class="fa-solid fa-chevron-right ml-1"></i>
                             </button>
                         </div>
 
@@ -3233,7 +3531,7 @@
                             <div class="fixed bottom-12 left-4 right-4 max-w-md mx-auto z-40 animate-fade-in">
                                 <div class="bg-slate-900 text-white rounded-2xl p-3.5 shadow-2xl flex items-center justify-between gap-3 border border-slate-700">
                                     <div>
-                                        <p class="text-xs text-slate-300">${state.selectedMonthsForPayment.length} month(s) selected (${yr})</p>
+                                        <p class="text-xs text-slate-300">${state.selectedMonthsForPayment.length} Hijri month(s) selected (${formatYearLabel(yr)})</p>
                                         <p class="text-base font-extrabold text-gold-400">${formatCurrency(state.selectedMonthsForPayment.length * perMonth)}</p>
                                     </div>
                                     <button type="button" onclick="openPaymentModal(state.selectedMonthsForPayment, ${yr})"
@@ -3259,14 +3557,14 @@
                                     <div class="flex flex-wrap items-center justify-between gap-2">
                                         <div>
                                             <div class="flex items-center gap-2">
-                                                <span class="font-bold text-sm text-slate-900">${MONTHS[p.monthIndex]} ${p.year}</span>
+                                                <span class="font-bold text-sm text-slate-900">${escapeHtml(formatPaymentMonthLabel(p.monthIndex, p.year))}</span>
                                                 <span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${isConfirmed ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}">
                                                     <i class="fa-solid ${isConfirmed ? 'fa-circle-check' : 'fa-clock'} mr-1"></i>
                                                     ${isConfirmed ? 'Confirmed' : 'Pending Approval'}
                                                 </span>
                                             </div>
                                             <p class="text-xs text-slate-500 mt-1">
-                                                Via <strong>${escapeHtml(p.method)}</strong> • Ref: <span class="font-mono font-semibold text-slate-700">${escapeHtml(p.txRef)}</span> • ${escapeHtml(p.date)}
+                                                Via <strong>${escapeHtml(p.method)}</strong> • Ref: <span class="font-mono font-semibold text-slate-700">${escapeHtml(p.txRef)}</span> • <i class="fa-solid fa-moon text-brand-600 mr-0.5"></i>${escapeHtml(formatPaymentDateHijri(p.date, p.hijriDate))}
                                             </p>
                                         </div>
                                         <span class="text-base font-extrabold text-brand-700">${formatCurrency(p.amount)}</span>
@@ -3425,6 +3723,7 @@
             openAddContributorModal,
             handleAddContributor,
             openContributorDetailModal,
+            updateAdminHijriDatePreview,
             openAdminRecordPaymentModal,
             handleAdminManualPayment,
             adminDeletePayment,

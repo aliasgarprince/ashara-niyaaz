@@ -1,0 +1,2330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#064e3b">
+    <title>Ashara Niyaaz — Contribution Tracker</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Inter Font -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <!-- Font Awesome Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'system-ui', 'sans-serif'],
+                    },
+                    colors: {
+                        brand: {
+                            50: '#ecfdf5',
+                            100: '#d1fae5',
+                            200: '#a7f3d0',
+                            500: '#10b981',
+                            600: '#059669',
+                            700: '#047857',
+                            800: '#065f46',
+                            900: '#064e3b',
+                        },
+                        gold: {
+                            300: '#fcd34d',
+                            400: '#fbbf24',
+                            500: '#f59e0b',
+                            600: '#d97706',
+                        }
+                    }
+                }
+            }
+        };
+    </script>
+    <style>
+        body {
+            font-family: 'Inter', system-ui, sans-serif;
+            background-color: #f8fafc;
+            -webkit-tap-highlight-color: transparent;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(6px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .animate-fade-in {
+            animation: fadeIn 0.22s ease-out forwards;
+        }
+        /* Hide scrollbars on horizontal pill navs */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col text-slate-800 antialiased">
+
+    <!-- Main Application Root -->
+    <div id="app" class="flex-1 flex flex-col"></div>
+
+    <!-- Modal Overlay Container -->
+    <div id="modal-root" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto"></div>
+
+    <!-- Toast Notification Container -->
+    <div id="toast-root" class="fixed top-4 right-4 left-4 sm:left-auto z-[60] flex flex-col gap-2 pointer-events-none max-w-sm sm:w-full ml-auto"></div>
+
+    <!-- Cloud Sync Footer Bar -->
+    <footer id="sync-bar" class="bg-white border-t border-slate-200 py-2 px-4 text-center text-[11px] text-slate-500 flex items-center justify-center gap-2">
+        <span id="sync-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+        <span id="sync-text">Connecting to cloud storage...</span>
+    </footer>
+
+    <!-- Live Firebase Configuration for Ashara Niyaaz -->
+    <script>
+        window.__app_id = "ashara-niyaaz-live";
+        window.__firebase_config = {
+            apiKey: "AIzaSyC8OZnXUdQJ6Cu67cbWhyGwUH6b3x4epRs",
+            authDomain: "ashara-niyaaz.firebaseapp.com",
+            databaseURL: "https://ashara-niyaaz-default-rtdb.firebaseio.com",
+            projectId: "ashara-niyaaz",
+            storageBucket: "ashara-niyaaz.firebasestorage.app",
+            messagingSenderId: "917418432346",
+            appId: "1:917418432346:web:7c3e259c9af88561c24563"
+        };
+    </script>
+
+    <!-- Application Script -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, updateDoc, deleteDoc, onSnapshot, collection, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        /* =========================================================
+           1. CONSTANTS & INITIAL STATE
+        ========================================================= */
+        const MONTHS = [
+            'January', 'February', 'March', 'April', 'May', 'June',
+            'July', 'August', 'September', 'October', 'November', 'December'
+        ];
+
+        const TODAY = new Date();
+        const CURRENT_YEAR = TODAY.getFullYear();
+        const CURRENT_MONTH_INDEX = TODAY.getMonth();
+        const CURRENT_DAY = TODAY.getDate();
+
+        const PAYMENT_METHODS = [
+            { id: 'GPay', label: 'Google Pay (GPay)', icon: 'fa-brands fa-google-pay', color: 'text-blue-600', bg: 'bg-blue-50', isUpi: true },
+            { id: 'PhonePe', label: 'PhonePe', icon: 'fa-solid fa-mobile-screen-button', color: 'text-purple-600', bg: 'bg-purple-50', isUpi: true },
+            { id: 'Paytm', label: 'Paytm', icon: 'fa-solid fa-wallet', color: 'text-sky-600', bg: 'bg-sky-50', isUpi: true },
+            { id: 'UPI', label: 'Other UPI', icon: 'fa-solid fa-qrcode', color: 'text-emerald-600', bg: 'bg-emerald-50', isUpi: true },
+            { id: 'Bank Transfer', label: 'Bank Transfer', icon: 'fa-solid fa-building-columns', color: 'text-indigo-600', bg: 'bg-indigo-50', isUpi: false },
+            { id: 'Cash', label: 'Cash to Admin', icon: 'fa-solid fa-money-bill-wave', color: 'text-amber-600', bg: 'bg-amber-50', isUpi: false }
+        ];
+
+        const DEFAULT_ADMIN_CONFIG = {
+            username: 'admin',
+            password: 'admin123',
+            upiId: 'ashara.niyaaz@okaxis',
+            payeeName: 'Ashara Niyaaz Fund',
+            monthlyAmount: 500
+        };
+
+        const DEMO_CONTRIBUTORS = [
+            { id: 'demo_c1', name: 'Ali Hussain', username: 'ali', password: '1234', phone: '9876543210', monthlyAmount: 500, passwordChanged: false, isDemo: true, createdAt: `${CURRENT_YEAR}-01-01` },
+            { id: 'demo_c2', name: 'Fatima Zahra', username: 'fatima', password: '1234', phone: '9876543211', monthlyAmount: 500, passwordChanged: true, isDemo: true, createdAt: `${CURRENT_YEAR}-01-02` },
+            { id: 'demo_c3', name: 'Hussain Merchant', username: 'hussain', password: '1234', phone: '9876543212', monthlyAmount: 500, passwordChanged: false, isDemo: true, createdAt: `${CURRENT_YEAR}-01-03` }
+        ];
+
+        const DEMO_PAYMENTS = [
+            { id: 'demo_p1', contributorId: 'demo_c1', year: CURRENT_YEAR, monthIndex: 0, amount: 500, method: 'GPay', txRef: 'GPAY90812344', status: 'confirmed', date: `${CURRENT_YEAR}-01-03`, isDemo: true },
+            { id: 'demo_p2', contributorId: 'demo_c2', year: CURRENT_YEAR, monthIndex: 0, amount: 500, method: 'PhonePe', txRef: 'PHPE77310922', status: 'confirmed', date: `${CURRENT_YEAR}-01-02`, isDemo: true },
+            { id: 'demo_p3', contributorId: 'demo_c1', year: CURRENT_YEAR, monthIndex: CURRENT_MONTH_INDEX, amount: 500, method: 'GPay', txRef: 'GPAY44559812', status: 'pending', date: formatDateISO(), isDemo: true }
+        ];
+
+        const DEMO_NOTIFICATIONS = [
+            {
+                id: 'demo_n1',
+                contributorId: 'ALL',
+                type: 'alert',
+                title: 'Monthly Contribution Window (1st – 5th)',
+                message: 'Assalamu Alaikum! Please submit your monthly Ashara Niyaaz contribution between the 1st and 5th of every month via GPay, PhonePe, Paytm, or UPI.',
+                date: formatDateTimeNow(),
+                readBy: [],
+                isDemo: true
+            }
+        ];
+
+        const state = {
+            currentUser: null, // { role: 'admin' | 'contributor', id, name, username }
+            loginRole: 'contributor',
+            adminTab: 'overview', // 'overview' | 'approvals' | 'notifications' | 'settings'
+            contributorTab: 'tracker', // 'tracker' | 'history' | 'messages'
+            searchQuery: '',
+            selectedMonthsForPayment: [],
+            selectedPaymentMethod: 'GPay',
+            activeModalMonths: [],
+            adminConfig: { ...DEFAULT_ADMIN_CONFIG },
+            contributors: [],
+            payments: [],
+            notifications: [],
+            cloudReady: false,
+            cloudMode: 'connecting' // 'connecting' | 'cloud' | 'local'
+        };
+
+        /* =========================================================
+           2. FIREBASE CLOUD SETUP (STRICT RULES)
+        ========================================================= */
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'ashara-niyaaz-default';
+        let db = null;
+        let auth = null;
+        let currentAuthUser = null;
+        let unsubscribers = [];
+
+        function getPublicCol(name) {
+            return collection(db, 'artifacts', appId, 'public', 'data', name);
+        }
+
+        function getPublicDoc(name, id) {
+            return doc(db, 'artifacts', appId, 'public', 'data', name, id);
+        }
+
+        function updateSyncBar(mode, text) {
+            state.cloudMode = mode;
+            const dot = document.getElementById('sync-dot');
+            const label = document.getElementById('sync-text');
+            if (!dot || !label) return;
+
+            if (mode === 'cloud') {
+                dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+            } else if (mode === 'local') {
+                dot.className = 'w-2 h-2 rounded-full bg-slate-400';
+            } else {
+                dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse';
+            }
+            label.textContent = text;
+        }
+
+        async function initCloudStorage() {
+            try {
+                if (typeof __firebase_config === 'undefined' || !__firebase_config) {
+                    loadLocalFallback();
+                    return;
+                }
+                const firebaseConfig = typeof __firebase_config === 'string'
+                    ? JSON.parse(__firebase_config)
+                    : __firebase_config;
+
+                const app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+
+                // Authenticate anonymously with your live ashara-niyaaz Firebase project
+                await signInAnonymously(auth);
+
+                onAuthStateChanged(auth, async (user) => {
+                    if (!user) return;
+                    currentAuthUser = user;
+                    await seedCloudIfEmpty();
+                    attachRealtimeListeners();
+                });
+            } catch (err) {
+                console.error('Cloud init failed, using in-memory mode:', err);
+                loadLocalFallback();
+            }
+        }
+
+        function loadLocalFallback() {
+            if (state.contributors.length === 0) {
+                state.contributors = JSON.parse(JSON.stringify(DEMO_CONTRIBUTORS));
+                state.payments = JSON.parse(JSON.stringify(DEMO_PAYMENTS));
+                state.notifications = JSON.parse(JSON.stringify(DEMO_NOTIFICATIONS));
+            }
+            state.cloudReady = true;
+            updateSyncBar('local', 'Session Mode Active (Preview)');
+            render();
+        }
+
+        async function seedCloudIfEmpty() {
+            if (!db || !currentAuthUser) return;
+            try {
+                const [cfgSnap, contribSnap] = await Promise.all([
+                    getDocs(getPublicCol('config')),
+                    getDocs(getPublicCol('contributors'))
+                ]);
+
+                if (cfgSnap.empty) {
+                    await setDoc(getPublicDoc('config', 'admin'), { ...DEFAULT_ADMIN_CONFIG });
+                }
+
+                // Seed initial demo data only once if no contributors exist AND not previously cleared
+                const clearedMarker = cfgSnap.docs.find(d => d.id === 'seeded');
+                if (contribSnap.empty && !clearedMarker) {
+                    const batchWrites = [
+                        setDoc(getPublicDoc('config', 'seeded'), { seededAt: formatDateTimeNow() }),
+                        ...DEMO_CONTRIBUTORS.map(c => setDoc(getPublicDoc('contributors', c.id), c)),
+                        ...DEMO_PAYMENTS.map(p => setDoc(getPublicDoc('payments', p.id), p)),
+                        ...DEMO_NOTIFICATIONS.map(n => setDoc(getPublicDoc('notifications', n.id), n))
+                    ];
+                    await Promise.all(batchWrites);
+                }
+            } catch (err) {
+                console.error('Seed check error:', err);
+            }
+        }
+
+        function attachRealtimeListeners() {
+            if (!db || !currentAuthUser) return;
+            unsubscribers.forEach(fn => fn());
+            unsubscribers = [];
+
+            const onErr = (label) => (err) => {
+                console.error(`Snapshot error (${label}):`, err);
+                updateSyncBar('local', 'Sync interrupted — retrying...');
+            };
+
+            unsubscribers.push(
+                onSnapshot(getPublicCol('config'), (snap) => {
+                    const adminDoc = snap.docs.find(d => d.id === 'admin');
+                    if (adminDoc) {
+                        state.adminConfig = { ...DEFAULT_ADMIN_CONFIG, ...adminDoc.data() };
+                    }
+                    state.cloudReady = true;
+                    updateSyncBar('cloud', 'Cloud Sync Active • All devices updated in real time');
+                    render();
+                }, onErr('config'))
+            );
+
+            unsubscribers.push(
+                onSnapshot(getPublicCol('contributors'), (snap) => {
+                    state.contributors = snap.docs
+                        .map(d => ({ id: d.id, ...d.data() }))
+                        .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+                    // Keep active contributor session synced
+                    if (state.currentUser && state.currentUser.role === 'contributor') {
+                        const updated = state.contributors.find(c => c.id === state.currentUser.id);
+                        if (updated) {
+                            state.currentUser.name = updated.name;
+                            state.currentUser.username = updated.username;
+                        }
+                    }
+                    render();
+                }, onErr('contributors'))
+            );
+
+            unsubscribers.push(
+                onSnapshot(getPublicCol('payments'), (snap) => {
+                    state.payments = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                    render();
+                }, onErr('payments'))
+            );
+
+            unsubscribers.push(
+                onSnapshot(getPublicCol('notifications'), (snap) => {
+                    state.notifications = snap.docs
+                        .map(d => ({ id: d.id, ...d.data() }))
+                        .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+                    render();
+                }, onErr('notifications'))
+            );
+        }
+
+        /* =========================================================
+           3. UTILITY HELPERS
+        ========================================================= */
+        function generateId(prefix) {
+            return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        }
+
+        function formatDateISO(d = new Date()) {
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${y}-${m}-${day}`;
+        }
+
+        function formatDateTimeNow() {
+            return new Date().toLocaleString('en-IN', {
+                day: '2-digit', month: 'short', year: 'numeric',
+                hour: '2-digit', minute: '2-digit'
+            });
+        }
+
+        function formatCurrency(amount) {
+            return `₹${Number(amount || 0).toLocaleString('en-IN')}`;
+        }
+
+        function escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function getMonthlyAmount() {
+            return Number(state.adminConfig.monthlyAmount) || 500;
+        }
+
+        function showToast(message, type = 'info') {
+            const root = document.getElementById('toast-root');
+            if (!root) return;
+            const styles = {
+                success: 'bg-emerald-700 text-white border-emerald-600',
+                error: 'bg-rose-700 text-white border-rose-600',
+                warning: 'bg-amber-600 text-white border-amber-500',
+                info: 'bg-slate-800 text-white border-slate-700'
+            };
+            const icons = {
+                success: 'fa-circle-check',
+                error: 'fa-circle-exclamation',
+                warning: 'fa-triangle-exclamation',
+                info: 'fa-circle-info'
+            };
+            const el = document.createElement('div');
+            el.className = `pointer-events-auto flex items-center gap-2.5 px-4 py-3 rounded-xl border shadow-lg text-xs sm:text-sm font-medium animate-fade-in ${styles[type] || styles.info}`;
+            el.innerHTML = `<i class="fa-solid ${icons[type] || icons.info} shrink-0"></i><span class="flex-1">${escapeHtml(message)}</span>`;
+            root.appendChild(el);
+            setTimeout(() => {
+                el.style.opacity = '0';
+                el.style.transition = 'opacity 0.25s ease';
+                setTimeout(() => el.remove(), 260);
+            }, 3400);
+        }
+
+        function copyToClipboard(text, successMsg = 'Copied to clipboard!') {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.left = '-9999px';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                ta.remove();
+                showToast(successMsg, 'success');
+            } catch (err) {
+                console.error('Copy failed:', err);
+                showToast('Could not copy automatically.', 'error');
+            }
+        }
+
+        function openModal(html) {
+            const root = document.getElementById('modal-root');
+            if (!root) return;
+            root.innerHTML = html;
+            root.classList.remove('hidden');
+            root.classList.add('flex');
+        }
+
+        function closeModal() {
+            const root = document.getElementById('modal-root');
+            if (!root) return;
+            root.classList.add('hidden');
+            root.classList.remove('flex');
+            root.innerHTML = '';
+        }
+
+        // Close modal when clicking backdrop
+        document.getElementById('modal-root').addEventListener('click', (e) => {
+            if (e.target.id === 'modal-root') closeModal();
+        });
+
+        /* =========================================================
+           4. DATA QUERY HELPERS
+        ========================================================= */
+        function getPaymentForMonth(contributorId, monthIndex, year = CURRENT_YEAR) {
+            return state.payments.find(
+                p => p.contributorId === contributorId && p.monthIndex === monthIndex && Number(p.year) === Number(year)
+            );
+        }
+
+        function getContributorNotifications(contributorId) {
+            return state.notifications.filter(
+                n => n.contributorId === 'ALL' || n.contributorId === contributorId
+            );
+        }
+
+        function getUnreadNotificationCount(contributorId) {
+            return getContributorNotifications(contributorId).filter(
+                n => !(Array.isArray(n.readBy) && n.readBy.includes(contributorId))
+            ).length;
+        }
+
+        function getUnpaidPastOrCurrentMonths(contributorId) {
+            const list = [];
+            for (let i = 0; i <= CURRENT_MONTH_INDEX; i++) {
+                if (!getPaymentForMonth(contributorId, i)) list.push(i);
+            }
+            return list;
+        }
+
+        function buildUpiPaymentLink(amount, note) {
+            const pa = encodeURIComponent(state.adminConfig.upiId || DEFAULT_ADMIN_CONFIG.upiId);
+            const pn = encodeURIComponent(state.adminConfig.payeeName || DEFAULT_ADMIN_CONFIG.payeeName);
+            const am = encodeURIComponent(String(amount));
+            const tn = encodeURIComponent(note || 'Ashara Niyaaz');
+            return `upi://pay?pa=${pa}&pn=${pn}&am=${am}&cu=INR&tn=${tn}`;
+        }
+
+        function openWhatsApp(phone, message) {
+            const cleaned = String(phone || '').replace(/[^\d]/g, '');
+            const formattedPhone = cleaned.length === 10 ? `91${cleaned}` : cleaned;
+            const url = formattedPhone
+                ? `https://wa.me/${formattedPhone}?text=${encodeURIComponent(message)}`
+                : `https://wa.me/?text=${encodeURIComponent(message)}`;
+            window.open(url, '_blank', 'noopener,noreferrer');
+        }
+
+        /* =========================================================
+           5. AUTHENTICATION HANDLERS
+        ========================================================= */
+        function setLoginRole(role) {
+            state.loginRole = role;
+            render();
+        }
+
+        function quickFillDemo(role) {
+            state.loginRole = role;
+            render();
+            setTimeout(() => {
+                const u = document.getElementById('login-username');
+                const p = document.getElementById('login-password');
+                if (!u || !p) return;
+                if (role === 'admin') {
+                    u.value = state.adminConfig.username || 'admin';
+                    p.value = state.adminConfig.password || 'admin123';
+                } else {
+                    const sample = state.contributors[0];
+                    u.value = sample ? sample.username : 'ali';
+                    p.value = sample ? sample.password : '1234';
+                }
+            }, 0);
+        }
+
+        function handleLogin(event) {
+            event.preventDefault();
+            const username = document.getElementById('login-username').value.trim();
+            const password = document.getElementById('login-password').value.trim();
+
+            if (!username || !password) {
+                showToast('Please enter both username and password.', 'error');
+                return;
+            }
+
+            if (state.loginRole === 'admin') {
+                if (username.toLowerCase() === (state.adminConfig.username || 'admin').toLowerCase() &&
+                    password === (state.adminConfig.password || 'admin123')) {
+                    state.currentUser = { role: 'admin', id: 'admin', name: 'Admin', username: state.adminConfig.username };
+                    state.adminTab = 'overview';
+                    showToast('Welcome to Ashara Niyaaz Admin Portal!', 'success');
+                    render();
+                } else {
+                    showToast('Invalid Admin username or password.', 'error');
+                }
+            } else {
+                const found = state.contributors.find(
+                    c => c.username.toLowerCase() === username.toLowerCase() && c.password === password
+                );
+                if (found) {
+                    state.currentUser = { role: 'contributor', id: found.id, name: found.name, username: found.username };
+                    state.contributorTab = 'tracker';
+                    state.selectedMonthsForPayment = [];
+                    showToast(`Welcome, ${found.name}!`, 'success');
+                    render();
+                } else {
+                    showToast('Invalid Contributor username or password.', 'error');
+                }
+            }
+        }
+
+        function handleLogout() {
+            state.currentUser = null;
+            state.selectedMonthsForPayment = [];
+            closeModal();
+            showToast('Signed out successfully.', 'info');
+            render();
+        }
+
+        /* =========================================================
+           6. ADMIN ACTIONS
+        ========================================================= */
+        function openAddContributorModal() {
+            openModal(`
+                <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-fade-in">
+                    <div class="bg-brand-800 px-6 py-4 flex items-center justify-between text-white">
+                        <div class="flex items-center gap-2">
+                            <i class="fa-solid fa-user-plus text-gold-400"></i>
+                            <h3 class="font-bold text-lg">Add Contributor</h3>
+                        </div>
+                        <button type="button" onclick="closeModal()" class="text-white/80 hover:text-white p-1">
+                            <i class="fa-solid fa-xmark text-lg"></i>
+                        </button>
+                    </div>
+                    <form onsubmit="handleAddContributor(event)" class="p-6 space-y-4">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Full Name *</label>
+                            <input id="add-c-name" type="text" required placeholder="e.g., Murtaza Bhai"
+                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 outline-none text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">WhatsApp / Phone Number</label>
+                            <input id="add-c-phone" type="tel" placeholder="e.g., 9876543210"
+                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 outline-none text-sm">
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Login Username *</label>
+                                <input id="add-c-username" type="text" required placeholder="e.g., murtaza"
+                                    class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 outline-none text-sm font-mono">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Initial Password *</label>
+                                <input id="add-c-password" type="text" required minlength="4" placeholder="Min 4 chars"
+                                    class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 outline-none text-sm font-mono">
+                            </div>
+                        </div>
+                        <p class="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                            <i class="fa-solid fa-circle-info text-brand-600 mr-1"></i>
+                            After signing in with these details, the contributor can change their password anytime.
+                        </p>
+                        <div class="flex gap-3 pt-1">
+                            <button type="button" onclick="closeModal()" class="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 text-slate-600 font-semibold text-sm hover:bg-slate-50">
+                                Cancel
+                            </button>
+                            <button type="submit" class="flex-1 py-2.5 px-4 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-sm shadow-sm">
+                                Add Member
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            `);
+        }
+
+        async function handleAddContributor(event) {
+            event.preventDefault();
+            const name = document.getElementById('add-c-name').value.trim();
+            const phone = document.getElementById('add-c-phone').value.trim();
+            const username = document.getElementById('add-c-username').value.trim();
+            const password = document.getElementById('add-c-password').value.trim();
+
+            if (!name || !username || password.length < 4) {
+                showToast('Please fill all required fields (password min 4 chars).', 'error');
+                return;
+            }
+            if (state.contributors.some(c => c.username.toLowerCase() === username.toLowerCase())) {
+                showToast('This username is already taken. Choose another.', 'error');
+                return;
+            }
+
+            const newContributor = {
+                id: generateId('c'),
+                name,
+                username,
+                password,
+                phone,
+                monthlyAmount: getMonthlyAmount(),
+                passwordChanged: false,
+                createdAt: formatDateISO()
+            };
+
+            const welcomeNotif = {
+                id: generateId('n'),
+                contributorId: newContributor.id,
+                type: 'alert',
+                title: 'Welcome to Ashara Niyaaz',
+                message: `Assalamu Alaikum ${name}! Your account is ready. Please submit your monthly ${formatCurrency(getMonthlyAmount())} contribution between the 1st and 5th of each month. You can also update your password anytime from the top bar.`,
+                date: formatDateTimeNow(),
+                createdAtMs: Date.now(),
+                readBy: []
+            };
+
+            try {
+                if (db && currentAuthUser) {
+                    await Promise.all([
+                        setDoc(getPublicDoc('contributors', newContributor.id), newContributor),
+                        setDoc(getPublicDoc('notifications', welcomeNotif.id), welcomeNotif)
+                    ]);
+                } else {
+                    state.contributors.push(newContributor);
+                    state.notifications.unshift(welcomeNotif);
+                }
+                closeModal();
+                showToast(`${name} added successfully!`, 'success');
+                render();
+            } catch (err) {
+                console.error('Add contributor error:', err);
+                showToast('Could not save contributor. Please try again.', 'error');
+            }
+        }
+
+        function openContributorDetailModal(contributorId) {
+            const c = state.contributors.find(item => item.id === contributorId);
+            if (!c) return;
+
+            const cPayments = state.payments.filter(p => p.contributorId === c.id);
+            const totalConfirmed = cPayments.filter(p => p.status === 'confirmed').reduce((s, p) => s + Number(p.amount || 0), 0);
+            const pendingCount = cPayments.filter(p => p.status === 'pending').length;
+
+            const monthsGrid = MONTHS.map((mName, idx) => {
+                const p = getPaymentForMonth(c.id, idx);
+                let boxClass = 'bg-slate-50 border-slate-200 text-slate-500';
+                let statusText = idx < CURRENT_MONTH_INDEX ? 'Overdue' : (idx === CURRENT_MONTH_INDEX ? 'Due' : 'Upcoming');
+
+                if (p && p.status === 'confirmed') {
+                    boxClass = 'bg-emerald-50 border-emerald-200 text-emerald-700';
+                    statusText = `Paid (${p.method})`;
+                } else if (p && p.status === 'pending') {
+                    boxClass = 'bg-amber-50 border-amber-300 text-amber-800';
+                    statusText = 'Pending';
+                } else if (idx < CURRENT_MONTH_INDEX) {
+                    boxClass = 'bg-rose-50 border-rose-200 text-rose-700';
+                }
+
+                return `
+                    <div class="p-2.5 rounded-xl border ${boxClass} flex flex-col justify-between gap-1">
+                        <div class="flex items-center justify-between">
+                            <span class="font-bold text-xs">${mName.slice(0, 3)}</span>
+                            ${p && p.status === 'confirmed'
+                                ? '<i class="fa-solid fa-circle-check text-emerald-600 text-xs"></i>'
+                                : (p && p.status === 'pending'
+                                    ? '<i class="fa-solid fa-clock text-amber-600 text-xs"></i>'
+                                    : `<button type="button" onclick="adminRecordCashPayment('${c.id}', ${idx})" title="Mark Paid (Cash/Manual)" class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-brand-600 hover:text-white hover:border-brand-600 transition">+ Pay</button>`
+                                )
+                            }
+                        </div>
+                        <span class="text-[10px] font-medium truncate">${escapeHtml(statusText)}</span>
+                    </div>
+                `;
+            }).join('');
+
+            openModal(`
+                <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden animate-fade-in">
+                    <div class="bg-brand-800 px-6 py-4 flex items-center justify-between text-white shrink-0">
+                        <div>
+                            <h3 class="font-bold text-lg leading-tight">${escapeHtml(c.name)}</h3>
+                            <p class="text-xs text-brand-200">${escapeHtml(c.phone || 'No phone saved')} • Paid ${formatCurrency(totalConfirmed)}${pendingCount ? ` • ${pendingCount} Pending` : ''}</p>
+                        </div>
+                        <button type="button" onclick="closeModal()" class="text-white/80 hover:text-white p-1">
+                            <i class="fa-solid fa-xmark text-lg"></i>
+                        </button>
+                    </div>
+
+                    <div class="p-5 overflow-y-auto space-y-4">
+                        <!-- Login Credentials Box -->
+                        <div class="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="text-xs">
+                                    <span class="text-slate-500">Login ID:</span>
+                                    <span class="font-mono font-bold text-slate-800 mr-3">${escapeHtml(c.username)}</span>
+                                    <span class="text-slate-500">Password:</span>
+                                    <span class="font-mono font-bold text-slate-800">${escapeHtml(c.password)}</span>
+                                </div>
+                                <div class="flex items-center gap-1.5">
+                                    <button type="button" onclick="copyToClipboard('Ashara Niyaaz Login\\nUsername: ${escapeHtml(c.username)}\\nPassword: ${escapeHtml(c.password)}', 'Login details copied!')"
+                                        class="text-xs font-semibold text-brand-700 bg-brand-100 hover:bg-brand-200 px-2.5 py-1.5 rounded-lg transition">
+                                        <i class="fa-regular fa-copy mr-1"></i> Copy
+                                    </button>
+                                    <button type="button" onclick="sendWhatsAppLogin('${c.id}')"
+                                        class="text-xs font-semibold text-emerald-700 bg-emerald-100 hover:bg-emerald-200 px-2.5 py-1.5 rounded-lg transition">
+                                        <i class="fa-brands fa-whatsapp mr-1"></i> Share
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="flex items-center justify-between pt-2 border-t border-slate-200/80 text-[11px]">
+                                <span class="${c.passwordChanged ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-medium'}">
+                                    <i class="fa-solid ${c.passwordChanged ? 'fa-shield-halved' : 'fa-key'} mr-1"></i>
+                                    ${c.passwordChanged ? 'Password updated by contributor' : 'Using Admin-assigned initial password'}
+                                </span>
+                                <button type="button" onclick="openEditContributorLoginModal('${c.id}')"
+                                    class="font-semibold text-slate-700 hover:text-brand-700 underline">
+                                    Edit / Reset Login
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- 12-Month Overview -->
+                        <div>
+                            <div class="flex items-center justify-between mb-2">
+                                <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500">${CURRENT_YEAR} Monthly Overview</h4>
+                                <span class="text-[11px] text-slate-400">Tap "+ Pay" to record Cash/Manual</span>
+                            </div>
+                            <div class="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                                ${monthsGrid}
+                            </div>
+                        </div>
+
+                        <!-- Action Row -->
+                        <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
+                            <div class="flex flex-wrap gap-2">
+                                <button type="button" onclick="sendWhatsAppReminder('${c.id}')"
+                                    class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5">
+                                    <i class="fa-brands fa-whatsapp"></i> WhatsApp Reminder
+                                </button>
+                                <button type="button" onclick="openQuickMessageModal('${c.id}')"
+                                    class="px-3.5 py-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold flex items-center gap-1.5">
+                                    <i class="fa-solid fa-bell"></i> In-App Alert
+                                </button>
+                            </div>
+                            <button type="button" onclick="openDeleteContributorConfirm('${c.id}')"
+                                class="px-3 py-2 rounded-xl text-rose-600 hover:bg-rose-50 text-xs font-semibold">
+                                <i class="fa-solid fa-trash-can mr-1"></i> Remove
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            `);
+        }
+
+        async function adminRecordCashPayment(contributorId, monthIndex) {
+            const c = state.contributors.find(item => item.id === contributorId);
+            if (!c) return;
+            if (getPaymentForMonth(contributorId, monthIndex)) return;
+
+            const amount = getMonthlyAmount();
+            const payment = {
+                id: generateId('p'),
+                contributorId,
+                year: CURRENT_YEAR,
+                monthIndex,
+                amount,
+                method: 'Cash',
+                txRef: `ADMIN-${Date.now().toString().slice(-5)}`,
+                status: 'confirmed',
+                date: formatDateISO()
+            };
+
+            const notif = {
+                id: generateId('n'),
+                contributorId,
+                type: 'confirmation',
+                title: `Payment Confirmed - ${MONTHS[monthIndex]} ${CURRENT_YEAR}`,
+                message: `Admin recorded and confirmed your ${formatCurrency(amount)} contribution for ${MONTHS[monthIndex]} ${CURRENT_YEAR}. Thank you!`,
+                date: formatDateTimeNow(),
+                createdAtMs: Date.now(),
+                readBy: []
+            };
+
+            try {
+                if (db && currentAuthUser) {
+                    await Promise.all([
+                        setDoc(getPublicDoc('payments', payment.id), payment),
+                        setDoc(getPublicDoc('notifications', notif.id), notif)
+                    ]);
+                } else {
+                    state.payments.push(payment);
+                    state.notifications.unshift(notif);
+                }
+                showToast(`Marked ${MONTHS[monthIndex]} paid for ${c.name}!`, 'success');
+                openContributorDetailModal(contributorId);
+            } catch (err) {
+                console.error('Admin record payment error:', err);
+                showToast('Could not record payment.', 'error');
+            }
+        }
+
+        function openEditContributorLoginModal(contributorId) {
+            const c = state.contributors.find(item => item.id === contributorId);
+            if (!c) return;
+            openModal(`
+                <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-fade-in">
+                    <div class="bg-brand-800 px-6 py-4 flex items-center justify-between text-white">
+                        <div class="flex items-center gap-2">
+                            <i class="fa-solid fa-user-gear text-gold-400"></i>
+                            <h3 class="font-bold text-lg">Edit Contributor Login</h3>
+                        </div>
+                        <button type="button" onclick="closeModal()" class="text-white/80 hover:text-white p-1">
+                            <i class="fa-solid fa-xmark text-lg"></i>
+                        </button>
+                    </div>
+                    <form onsubmit="handleEditContributorLogin(event, '${c.id}')" class="p-6 space-y-4">
+                        <p class="text-xs text-slate-500">Update login credentials or reset password for <strong>${escapeHtml(c.name)}</strong>.</p>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Username *</label>
+                            <input id="edit-c-username" type="text" required value="${escapeHtml(c.username)}"
+                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 outline-none text-sm font-mono">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">New / Reset Password *</label>
+                            <input id="edit-c-password" type="text" required minlength="4" value="${escapeHtml(c.password)}"
+                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 outline-none text-sm font-mono">
+                        </div>
+                        <div class="flex gap-3 pt-1">
+                            <button type="button" onclick="openContributorDetailModal('${c.id}')" class="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 text-slate-600 font-semibold text-sm hover:bg-slate-50">
+                                Back
+                            </button>
+                            <button type="submit" class="flex-1 py-2.5 px-4 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-sm shadow-sm">
+                                Save Login Details
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            `);
+        }
+
+        async function handleEditContributorLogin(event, contributorId) {
+            event.preventDefault();
+            const c = state.contributors.find(item => item.id === contributorId);
+            if (!c) return;
+            const username = document.getElementById('edit-c-username').value.trim();
+            const password = document.getElementById('edit-c-password').value.trim();
+
+            if (!username || password.length < 4) {
+                showToast('Username is required and password must be at least 4 characters.', 'error');
+                return;
+            }
+            if (state.contributors.some(item => item.id !== contributorId && item.username.toLowerCase() === username.toLowerCase())) {
+                showToast('Another contributor already uses this username.', 'error');
+                return;
+            }
+
+            try {
+                if (db && currentAuthUser) {
+                    await updateDoc(getPublicDoc('contributors', contributorId), {
+                        username,
+                        password,
+                        passwordChanged: false
+                    });
+                }
+                c.username = username;
+                c.password = password;
+                c.passwordChanged = false;
+                closeModal();
+                showToast(`Login updated for ${c.name}!`, 'success');
+                render();
+            } catch (err) {
+                console.error('Edit contributor login error:', err);
+                showToast('Could not update login details.', 'error');
+            }
+        }
+
+        function openDeleteContributorConfirm(contributorId) {
+            const c = state.contributors.find(item => item.id === contributorId);
+            if (!c) return;
+            openModal(`
+                <div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 space-y-4 animate-fade-in">
+                    <div class="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
+                        <i class="fa-solid fa-trash-can text-xl"></i>
+                    </div>
+                    <div class="text-center">
+                        <h3 class="font-bold text-lg text-slate-800">Remove Contributor?</h3>
+                        <p class="text-xs text-slate-500 mt-1">This will remove <strong>${escapeHtml(c.name)}</strong> and their payment records from Ashara Niyaaz.</p>
+                    </div>
+                    <div class="flex gap-3">
+                        <button type="button" onclick="openContributorDetailModal('${c.id}')" class="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-semibold text-sm">
+                            Cancel
+                        </button>
+                        <button type="button" onclick="handleDeleteContributor('${c.id}')" class="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm">
+                            Remove
+                        </button>
+                    </div>
+                </div>
+            `);
+        }
+
+        async function handleDeleteContributor(contributorId) {
+            try {
+                const relatedPayments = state.payments.filter(p => p.contributorId === contributorId);
+                if (db && currentAuthUser) {
+                    await Promise.all([
+                        deleteDoc(getPublicDoc('contributors', contributorId)),
+                        ...relatedPayments.map(p => deleteDoc(getPublicDoc('payments', p.id)))
+                    ]);
+                } else {
+                    state.contributors = state.contributors.filter(c => c.id !== contributorId);
+                    state.payments = state.payments.filter(p => p.contributorId !== contributorId);
+                }
+                closeModal();
+                showToast('Contributor removed.', 'info');
+                render();
+            } catch (err) {
+                console.error('Delete contributor error:', err);
+                showToast('Could not remove contributor.', 'error');
+            }
+        }
+
+        async function confirmPayment(paymentId) {
+            const payment = state.payments.find(p => p.id === paymentId);
+            if (!payment) return;
+            const monthName = MONTHS[payment.monthIndex];
+
+            const confirmNotif = {
+                id: generateId('n'),
+                contributorId: payment.contributorId,
+                type: 'confirmation',
+                title: `Payment Confirmed - ${monthName} ${payment.year}`,
+                message: `Your ${formatCurrency(payment.amount)} contribution for ${monthName} ${payment.year} via ${payment.method} (Ref: ${payment.txRef}) has been verified and confirmed by Admin. Thank you!`,
+                date: formatDateTimeNow(),
+                createdAtMs: Date.now(),
+                readBy: []
+            };
+
+            try {
+                if (db && currentAuthUser) {
+                    await Promise.all([
+                        updateDoc(getPublicDoc('payments', payment.id), { status: 'confirmed' }),
+                        setDoc(getPublicDoc('notifications', confirmNotif.id), confirmNotif)
+                    ]);
+                } else {
+                    payment.status = 'confirmed';
+                    state.notifications.unshift(confirmNotif);
+                }
+                showToast(`Confirmed ${monthName} payment & notified contributor!`, 'success');
+                render();
+            } catch (err) {
+                console.error('Confirm payment error:', err);
+                showToast('Failed to confirm payment.', 'error');
+            }
+        }
+
+        async function rejectPayment(paymentId) {
+            const payment = state.payments.find(p => p.id === paymentId);
+            if (!payment) return;
+            const monthName = MONTHS[payment.monthIndex];
+
+            const rejectNotif = {
+                id: generateId('n'),
+                contributorId: payment.contributorId,
+                type: 'alert',
+                title: `Payment Verification Issue - ${monthName} ${payment.year}`,
+                message: `Your submitted payment for ${monthName} ${payment.year} (Ref: ${payment.txRef}) could not be verified. Please check the reference and resubmit.`,
+                date: formatDateTimeNow(),
+                createdAtMs: Date.now(),
+                readBy: []
+            };
+
+            try {
+                if (db && currentAuthUser) {
+                    await Promise.all([
+                        deleteDoc(getPublicDoc('payments', payment.id)),
+                        setDoc(getPublicDoc('notifications', rejectNotif.id), rejectNotif)
+                    ]);
+                } else {
+                    state.payments = state.payments.filter(p => p.id !== paymentId);
+                    state.notifications.unshift(rejectNotif);
+                }
+                showToast(`Payment rejected & contributor notified.`, 'warning');
+                render();
+            } catch (err) {
+                console.error('Reject payment error:', err);
+                showToast('Failed to reject payment.', 'error');
+            }
+        }
+
+        function openQuickMessageModal(targetId = 'ALL') {
+            const options = [
+                `<option value="ALL" ${targetId === 'ALL' ? 'selected' : ''}>All Contributors (Broadcast)</option>`,
+                ...state.contributors.map(c => `<option value="${c.id}" ${targetId === c.id ? 'selected' : ''}>${escapeHtml(c.name)} (@${escapeHtml(c.username)})</option>`)
+            ].join('');
+
+            openModal(`
+                <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-fade-in">
+                    <div class="bg-brand-800 px-6 py-4 flex items-center justify-between text-white">
+                        <div class="flex items-center gap-2">
+                            <i class="fa-solid fa-bell text-gold-400"></i>
+                            <h3 class="font-bold text-lg">Send Alert / Message</h3>
+                        </div>
+                        <button type="button" onclick="closeModal()" class="text-white/80 hover:text-white p-1">
+                            <i class="fa-solid fa-xmark text-lg"></i>
+                        </button>
+                    </div>
+                    <form onsubmit="handleSendMessage(event)" class="p-6 space-y-4">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Recipient</label>
+                            <select id="msg-target" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 outline-none text-sm bg-white">
+                                ${options}
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Message Type</label>
+                            <select id="msg-type" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 outline-none text-sm bg-white">
+                                <option value="alert">Reminder / Alert</option>
+                                <option value="confirmation">Confirmation Message</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Title *</label>
+                            <input id="msg-title" type="text" required value="${MONTHS[CURRENT_MONTH_INDEX]} Contribution Reminder"
+                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 outline-none text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Message *</label>
+                            <textarea id="msg-body" rows="3" required
+                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 outline-none text-sm">Assalamu Alaikum! Gentle reminder to submit your ${MONTHS[CURRENT_MONTH_INDEX]} Ashara Niyaaz (${formatCurrency(getMonthlyAmount())}) between the 1st and 5th via GPay / UPI (${escapeHtml(state.adminConfig.upiId)}).</textarea>
+                        </div>
+                        <div class="flex gap-3 pt-1">
+                            <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-semibold text-sm">Cancel</button>
+                            <button type="submit" class="flex-1 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-sm">Send Now</button>
+                        </div>
+                    </form>
+                </div>
+            `);
+        }
+
+        async function handleSendMessage(event) {
+            event.preventDefault();
+            const contributorId = document.getElementById('msg-target').value;
+            const type = document.getElementById('msg-type').value;
+            const title = document.getElementById('msg-title').value.trim();
+            const message = document.getElementById('msg-body').value.trim();
+
+            if (!title || !message) return;
+
+            const notif = {
+                id: generateId('n'),
+                contributorId,
+                type,
+                title,
+                message,
+                date: formatDateTimeNow(),
+                createdAtMs: Date.now(),
+                readBy: []
+            };
+
+            try {
+                if (db && currentAuthUser) {
+                    await setDoc(getPublicDoc('notifications', notif.id), notif);
+                } else {
+                    state.notifications.unshift(notif);
+                }
+                closeModal();
+                showToast('Message sent!', 'success');
+                render();
+            } catch (err) {
+                console.error('Send message error:', err);
+                showToast('Could not send message.', 'error');
+            }
+        }
+
+        /* =========================================================
+           7. WHATSAPP & REPORTS (CSV / PDF)
+        ========================================================= */
+        function sendWhatsAppReminder(contributorId) {
+            const c = state.contributors.find(item => item.id === contributorId);
+            if (!c) return;
+            const unpaid = getUnpaidPastOrCurrentMonths(c.id);
+            const monthList = unpaid.length > 0
+                ? unpaid.map(idx => MONTHS[idx]).join(', ')
+                : MONTHS[CURRENT_MONTH_INDEX];
+            const totalDue = (unpaid.length || 1) * getMonthlyAmount();
+            const msg = `Assalamu Alaikum ${c.name},\n\nGentle reminder for your *Ashara Niyaaz* contribution:\n• Pending Month(s): ${monthList} ${CURRENT_YEAR}\n• Amount: ${formatCurrency(totalDue)}\n• GPay / UPI ID: ${state.adminConfig.upiId}\n\nPlease pay and submit your reference in the Ashara Niyaaz portal. JazakAllah Khair!`;
+            openWhatsApp(c.phone, msg);
+        }
+
+        function sendWhatsAppLogin(contributorId) {
+            const c = state.contributors.find(item => item.id === contributorId);
+            if (!c) return;
+            const msg = `Assalamu Alaikum ${c.name},\n\nHere are your *Ashara Niyaaz* contributor login details:\n• Username: ${c.username}\n• Password: ${c.password}\n\nYou can change your password anytime after signing in.\nMonthly contribution (${formatCurrency(getMonthlyAmount())}) is due between the 1st and 5th via GPay/UPI (${state.adminConfig.upiId}).`;
+            openWhatsApp(c.phone, msg);
+        }
+
+        function sendWhatsAppReceipt(paymentId) {
+            const p = state.payments.find(item => item.id === paymentId);
+            if (!p) return;
+            const c = state.contributors.find(item => item.id === p.contributorId);
+            if (!c) return;
+            const msg = `Assalamu Alaikum ${c.name},\n\n✅ *Ashara Niyaaz Payment Confirmed*\n• Month: ${MONTHS[p.monthIndex]} ${p.year}\n• Amount: ${formatCurrency(p.amount)}\n• Method: ${p.method}\n• Reference: ${p.txRef}\n• Date: ${p.date}\n\nJazakAllah Khair!`;
+            openWhatsApp(c.phone, msg);
+        }
+
+        function exportCSVReport() {
+            try {
+                const headers = ['Name', 'Username', 'Phone', ...MONTHS.map(m => m.slice(0, 3)), 'Total Confirmed (INR)'];
+                const rows = state.contributors.map(c => {
+                    let total = 0;
+                    const monthCols = MONTHS.map((_, idx) => {
+                        const p = getPaymentForMonth(c.id, idx);
+                        if (p && p.status === 'confirmed') {
+                            total += Number(p.amount || 0);
+                            return `Paid (${p.method})`;
+                        }
+                        if (p && p.status === 'pending') return 'Pending';
+                        return idx <= CURRENT_MONTH_INDEX ? 'Unpaid' : '-';
+                    });
+                    return [c.name, c.username, c.phone || '', ...monthCols, total];
+                });
+
+                const csv = [headers, ...rows]
+                    .map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+                    .join('\n');
+
+                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `Ashara_Niyaaz_${CURRENT_YEAR}_Report.csv`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+                showToast('Excel (CSV) report downloaded!', 'success');
+            } catch (err) {
+                console.error('CSV export error:', err);
+                showToast('Could not export CSV.', 'error');
+            }
+        }
+
+        function exportPDFReport() {
+            try {
+                const totalCollected = state.payments
+                    .filter(p => p.status === 'confirmed')
+                    .reduce((s, p) => s + Number(p.amount || 0), 0);
+
+                const tableRows = state.contributors.map(c => {
+                    let sum = 0;
+                    const cells = MONTHS.map((_, idx) => {
+                        const p = getPaymentForMonth(c.id, idx);
+                        if (p && p.status === 'confirmed') {
+                            sum += Number(p.amount || 0);
+                            return '<td style="color:#047857;font-weight:700;text-align:center;">✓</td>';
+                        }
+                        if (p && p.status === 'pending') {
+                            return '<td style="color:#d97706;text-align:center;">⏳</td>';
+                        }
+                        return '<td style="color:#cbd5e1;text-align:center;">—</td>';
+                    }).join('');
+                    return `<tr>
+                        <td style="font-weight:600;">${escapeHtml(c.name)}</td>
+                        <td>${escapeHtml(c.phone || '-')}</td>
+                        ${cells}
+                        <td style="font-weight:700;text-align:right;">${formatCurrency(sum)}</td>
+                    </tr>`;
+                }).join('');
+
+                const w = window.open('', '_blank');
+                if (!w) {
+                    showToast('Please allow pop-ups to open the PDF print view.', 'warning');
+                    return;
+                }
+                w.document.write(`
+                    <!DOCTYPE html>
+                    <html>
+                    <head>
+                        <title>Ashara Niyaaz — ${CURRENT_YEAR} Report</title>
+                        <style>
+                            body { font-family: Arial, sans-serif; padding: 24px; color: #1e293b; }
+                            h1 { margin: 0 0 4px; color: #065f46; }
+                            p { margin: 0 0 16px; color: #475569; font-size: 13px; }
+                            table { width: 100%; border-collapse: collapse; font-size: 12px; }
+                            th, td { border: 1px solid #cbd5e1; padding: 6px 8px; }
+                            th { background: #ecfdf5; color: #065f46; text-align: left; }
+                        </style>
+                    </head>
+                    <body>
+                        <h1>Ashara Niyaaz — ${CURRENT_YEAR} Contribution Report</h1>
+                        <p>Generated on ${formatDateTimeNow()} • Total Confirmed: <strong>${formatCurrency(totalCollected)}</strong> • Contributors: <strong>${state.contributors.length}</strong></p>
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Contributor</th>
+                                    <th>Phone</th>
+                                    ${MONTHS.map(m => `<th style="text-align:center;">${m.slice(0, 3)}</th>`).join('')}
+                                    <th style="text-align:right;">Total</th>
+                                </tr>
+                            </thead>
+                            <tbody>${tableRows}</tbody>
+                        </table>
+                        <script>window.onload = () => window.print();<\/script>
+                    </body>
+                    </html>
+                `);
+                w.document.close();
+            } catch (err) {
+                console.error('PDF export error:', err);
+                showToast('Could not generate PDF report.', 'error');
+            }
+        }
+
+        /* =========================================================
+           8. ADMIN SETTINGS
+        ========================================================= */
+        async function handleSaveSettings(event) {
+            event.preventDefault();
+            const username = document.getElementById('set-admin-user').value.trim();
+            const password = document.getElementById('set-admin-pass').value.trim();
+            const upiId = document.getElementById('set-upi-id').value.trim();
+            const payeeName = document.getElementById('set-payee-name').value.trim();
+            const monthlyAmount = Number(document.getElementById('set-monthly-amt').value) || 500;
+
+            if (!username || password.length < 4 || !upiId) {
+                showToast('Username, password (min 4 chars), and UPI ID are required.', 'error');
+                return;
+            }
+
+            const updated = { username, password, upiId, payeeName: payeeName || 'Ashara Niyaaz Fund', monthlyAmount };
+            try {
+                if (db && currentAuthUser) {
+                    await setDoc(getPublicDoc('config', 'admin'), updated);
+                }
+                state.adminConfig = updated;
+                showToast('Admin settings saved!', 'success');
+                render();
+            } catch (err) {
+                console.error('Save settings error:', err);
+                showToast('Could not save settings.', 'error');
+            }
+        }
+
+        function openClearDemoConfirm() {
+            openModal(`
+                <div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 space-y-4 animate-fade-in">
+                    <div class="w-12 h-12 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center mx-auto">
+                        <i class="fa-solid fa-broom text-xl"></i>
+                    </div>
+                    <div class="text-center">
+                        <h3 class="font-bold text-lg text-slate-800">Clear Demo Data?</h3>
+                        <p class="text-xs text-slate-500 mt-1">This removes the 3 sample contributors (Ali, Fatima, Hussain) and their demo payments so you can start with your real group.</p>
+                    </div>
+                    <div class="flex gap-3">
+                        <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-semibold text-sm">Cancel</button>
+                        <button type="button" onclick="handleClearDemoData()" class="flex-1 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-sm">Clear Demo</button>
+                    </div>
+                </div>
+            `);
+        }
+
+        async function handleClearDemoData() {
+            try {
+                const demoC = state.contributors.filter(c => c.isDemo || c.id.startsWith('demo_'));
+                const demoP = state.payments.filter(p => p.isDemo || p.id.startsWith('demo_'));
+                const demoN = state.notifications.filter(n => n.isDemo || n.id.startsWith('demo_'));
+
+                if (db && currentAuthUser) {
+                    await Promise.all([
+                        setDoc(getPublicDoc('config', 'seeded'), { clearedAt: formatDateTimeNow() }),
+                        ...demoC.map(c => deleteDoc(getPublicDoc('contributors', c.id))),
+                        ...demoP.map(p => deleteDoc(getPublicDoc('payments', p.id))),
+                        ...demoN.map(n => deleteDoc(getPublicDoc('notifications', n.id)))
+                    ]);
+                } else {
+                    state.contributors = state.contributors.filter(c => !c.isDemo && !c.id.startsWith('demo_'));
+                    state.payments = state.payments.filter(p => !p.isDemo && !p.id.startsWith('demo_'));
+                    state.notifications = state.notifications.filter(n => !n.isDemo && !n.id.startsWith('demo_'));
+                }
+                closeModal();
+                showToast('Demo data cleared! Ready for your real contributors.', 'success');
+                render();
+            } catch (err) {
+                console.error('Clear demo error:', err);
+                showToast('Could not clear demo data.', 'error');
+            }
+        }
+
+        /* =========================================================
+           9. CONTRIBUTOR ACTIONS (PAYMENTS & PASSWORD)
+        ========================================================= */
+        function toggleMonthSelection(monthIndex) {
+            if (!state.currentUser) return;
+            if (getPaymentForMonth(state.currentUser.id, monthIndex)) return;
+
+            const idx = state.selectedMonthsForPayment.indexOf(monthIndex);
+            if (idx > -1) {
+                state.selectedMonthsForPayment.splice(idx, 1);
+            } else {
+                state.selectedMonthsForPayment.push(monthIndex);
+                state.selectedMonthsForPayment.sort((a, b) => a - b);
+            }
+            render();
+        }
+
+        function selectPaymentMethod(methodId) {
+            state.selectedPaymentMethod = methodId;
+            openPaymentModal(state.activeModalMonths);
+        }
+
+        function openPaymentModal(monthIndices) {
+            const months = [...monthIndices].sort((a, b) => a - b);
+            if (months.length === 0) return;
+            state.activeModalMonths = months;
+
+            const perMonth = getMonthlyAmount();
+            const totalAmount = months.length * perMonth;
+            const monthLabels = months.map(m => MONTHS[m].slice(0, 3)).join(', ');
+            const activeMethod = PAYMENT_METHODS.find(m => m.id === state.selectedPaymentMethod) || PAYMENT_METHODS[0];
+            const upiLink = buildUpiPaymentLink(totalAmount, `Ashara Niyaaz ${monthLabels} ${CURRENT_YEAR}`);
+
+            const methodsGrid = PAYMENT_METHODS.map(m => {
+                const isSelected = m.id === state.selectedPaymentMethod;
+                return `
+                    <button type="button" onclick="selectPaymentMethod('${m.id}')"
+                        class="flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition ${isSelected ? 'border-brand-600 bg-brand-50 ring-2 ring-brand-500/20' : 'border-slate-200 hover:bg-slate-50'}">
+                        <div class="w-8 h-8 rounded-lg ${m.bg} ${m.color} flex items-center justify-center shrink-0">
+                            <i class="${m.icon} text-sm"></i>
+                        </div>
+                        <span class="text-xs font-bold text-slate-700 leading-tight">${m.label}</span>
+                    </button>
+                `;
+            }).join('');
+
+            openModal(`
+                <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden animate-fade-in">
+                    <div class="bg-brand-800 px-6 py-4 flex items-center justify-between text-white shrink-0">
+                        <div>
+                            <h3 class="font-bold text-lg">Submit Contribution</h3>
+                            <p class="text-xs text-brand-200">${escapeHtml(monthLabels)} ${CURRENT_YEAR} • Total ${formatCurrency(totalAmount)}</p>
+                        </div>
+                        <button type="button" onclick="closeModal()" class="text-white/80 hover:text-white p-1">
+                            <i class="fa-solid fa-xmark text-lg"></i>
+                        </button>
+                    </div>
+
+                    <form onsubmit="handleSubmitPayment(event)" class="p-5 overflow-y-auto space-y-4">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-2">1. Choose Payment Option</label>
+                            <div class="grid grid-cols-2 gap-2">
+                                ${methodsGrid}
+                            </div>
+                        </div>
+
+                        ${activeMethod.isUpi ? `
+                            <div class="bg-brand-50 border border-brand-200 rounded-xl p-3.5 space-y-2.5">
+                                <div class="flex items-center justify-between gap-2">
+                                    <div>
+                                        <p class="text-[11px] font-semibold text-brand-800 uppercase">Admin UPI ID</p>
+                                        <p class="text-sm font-mono font-bold text-slate-900">${escapeHtml(state.adminConfig.upiId)}</p>
+                                    </div>
+                                    <button type="button" onclick="copyToClipboard('${escapeHtml(state.adminConfig.upiId)}', 'UPI ID copied!')"
+                                        class="px-3 py-1.5 rounded-lg bg-white border border-brand-200 text-brand-700 text-xs font-bold hover:bg-brand-100">
+                                        <i class="fa-regular fa-copy mr-1"></i> Copy
+                                    </button>
+                                </div>
+                                <a href="${upiLink}"
+                                    class="w-full py-2.5 px-4 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition">
+                                    <i class="fa-brands fa-google-pay text-lg"></i>
+                                    Open ${escapeHtml(activeMethod.id)} / UPI App & Pay ${formatCurrency(totalAmount)}
+                                </a>
+                            </div>
+                        ` : `
+                            <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-600">
+                                <i class="fa-solid fa-circle-info text-brand-600 mr-1"></i>
+                                After handing over cash or completing bank transfer to Admin, enter a reference or note below for Admin confirmation.
+                            </div>
+                        `}
+
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">
+                                2. ${activeMethod.id === 'Cash' ? 'Note / Receipt Reference' : 'Transaction ID / UTR Number *'}
+                            </label>
+                            <input id="pay-tx-ref" type="text" ${activeMethod.id === 'Cash' ? '' : 'required'}
+                                placeholder="${activeMethod.id === 'Cash' ? 'e.g., Paid cash to Admin' : 'e.g., 412398765432'}"
+                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 outline-none text-sm font-mono">
+                        </div>
+
+                        <div class="flex gap-3 pt-1">
+                            <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-semibold text-sm">
+                                Cancel
+                            </button>
+                            <button type="submit" class="flex-1 py-2.5 rounded-xl bg-gold-500 hover:bg-gold-600 text-slate-950 font-extrabold text-sm shadow-sm">
+                                Submit ${formatCurrency(totalAmount)}
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            `);
+        }
+
+        async function handleSubmitPayment(event) {
+            event.preventDefault();
+            const uid = state.currentUser?.id;
+            if (!uid || state.activeModalMonths.length === 0) return;
+
+            const txInput = document.getElementById('pay-tx-ref').value.trim();
+            const txRef = txInput || (state.selectedPaymentMethod === 'Cash' ? `CASH-${Date.now().toString().slice(-4)}` : '');
+            if (!txRef) {
+                showToast('Please enter the Transaction ID / UTR reference.', 'error');
+                return;
+            }
+
+            const perMonth = getMonthlyAmount();
+            const newPayments = state.activeModalMonths
+                .filter(mIdx => !getPaymentForMonth(uid, mIdx))
+                .map(mIdx => ({
+                    id: generateId('p'),
+                    contributorId: uid,
+                    year: CURRENT_YEAR,
+                    monthIndex: mIdx,
+                    amount: perMonth,
+                    method: state.selectedPaymentMethod,
+                    txRef,
+                    status: 'pending',
+                    date: formatDateISO()
+                }));
+
+            if (newPayments.length === 0) {
+                closeModal();
+                return;
+            }
+
+            try {
+                if (db && currentAuthUser) {
+                    await Promise.all(newPayments.map(p => setDoc(getPublicDoc('payments', p.id), p)));
+                } else {
+                    state.payments.push(...newPayments);
+                }
+                state.selectedMonthsForPayment = [];
+                state.activeModalMonths = [];
+                closeModal();
+                showToast('Payment submitted! Awaiting Admin confirmation.', 'success');
+                render();
+            } catch (err) {
+                console.error('Submit payment error:', err);
+                showToast('Could not submit payment. Please try again.', 'error');
+            }
+        }
+
+        async function markAllNotificationsRead() {
+            const uid = state.currentUser?.id;
+            if (!uid) return;
+
+            const unread = getContributorNotifications(uid).filter(
+                n => !(Array.isArray(n.readBy) && n.readBy.includes(uid))
+            );
+            const updates = [];
+
+            for (const n of unread) {
+                const updatedReadBy = Array.isArray(n.readBy) ? [...n.readBy, uid] : [uid];
+                n.readBy = updatedReadBy;
+                if (db && currentAuthUser) {
+                    updates.push(updateDoc(getPublicDoc('notifications', n.id), { readBy: updatedReadBy }));
+                }
+            }
+
+            try {
+                if (updates.length > 0) await Promise.all(updates);
+            } catch (err) {
+                console.error('Mark read error:', err);
+            }
+            render();
+        }
+
+        function openChangePasswordModal() {
+            if (!state.currentUser || state.currentUser.role !== 'contributor') return;
+            openModal(`
+                <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-fade-in">
+                    <div class="bg-brand-800 px-6 py-4 flex items-center justify-between text-white">
+                        <div class="flex items-center gap-2">
+                            <i class="fa-solid fa-key text-gold-400"></i>
+                            <h3 class="font-bold text-lg">Change My Password</h3>
+                        </div>
+                        <button type="button" onclick="closeModal()" class="text-white/80 hover:text-white p-1">
+                            <i class="fa-solid fa-xmark text-lg"></i>
+                        </button>
+                    </div>
+                    <form onsubmit="handleChangePassword(event)" class="p-6 space-y-4">
+                        <p class="text-xs text-slate-500">Create your own private password for your <strong>Ashara Niyaaz</strong> contributor account.</p>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Current Password *</label>
+                            <input id="cp-current" type="password" required placeholder="Enter current password"
+                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 outline-none text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">New Password *</label>
+                            <input id="cp-new" type="password" required minlength="4" placeholder="At least 4 characters"
+                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 outline-none text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Confirm New Password *</label>
+                            <input id="cp-confirm" type="password" required minlength="4" placeholder="Re-enter new password"
+                                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 outline-none text-sm">
+                        </div>
+                        <div class="flex gap-3 pt-1">
+                            <button type="button" onclick="closeModal()" class="flex-1 py-2.5 px-4 rounded-xl border border-slate-200 text-slate-600 font-semibold text-sm hover:bg-slate-50">
+                                Cancel
+                            </button>
+                            <button type="submit" class="flex-1 py-2.5 px-4 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-bold text-sm shadow-sm">
+                                Update Password
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            `);
+        }
+
+        async function handleChangePassword(event) {
+            event.preventDefault();
+            const uid = state.currentUser?.id;
+            const contributor = state.contributors.find(c => c.id === uid);
+            if (!contributor) return;
+
+            const currentPass = document.getElementById('cp-current').value.trim();
+            const newPass = document.getElementById('cp-new').value.trim();
+            const confirmPass = document.getElementById('cp-confirm').value.trim();
+
+            if (currentPass !== contributor.password) {
+                showToast('Current password is incorrect.', 'error');
+                return;
+            }
+            if (newPass.length < 4) {
+                showToast('New password must be at least 4 characters.', 'error');
+                return;
+            }
+            if (newPass !== confirmPass) {
+                showToast('New passwords do not match.', 'error');
+                return;
+            }
+            if (newPass === currentPass) {
+                showToast('New password must be different from your current password.', 'warning');
+                return;
+            }
+
+            try {
+                if (db && currentAuthUser) {
+                    await updateDoc(getPublicDoc('contributors', uid), {
+                        password: newPass,
+                        passwordChanged: true,
+                        passwordChangedAt: formatDateTimeNow()
+                    });
+                }
+                contributor.password = newPass;
+                contributor.passwordChanged = true;
+                closeModal();
+                showToast('Password updated! Use your new password next time you sign in.', 'success');
+                render();
+            } catch (err) {
+                console.error('Change password error:', err);
+                showToast('Could not update password. Please try again.', 'error');
+            }
+        }
+
+        /* =========================================================
+           10. UI RENDERERS
+        ========================================================= */
+        function renderLoginScreen() {
+            const isAdmin = state.loginRole === 'admin';
+            return `
+                <div class="flex-1 flex items-center justify-center p-4 bg-gradient-to-br from-brand-900 via-brand-800 to-slate-900">
+                    <div class="w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden animate-fade-in">
+                        <div class="bg-brand-900 px-6 pt-8 pb-7 text-center text-white relative">
+                            <div class="w-16 h-16 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center mx-auto mb-3.5 shadow-inner">
+                                <i class="fa-solid fa-hand-holding-heart text-gold-400 text-3xl"></i>
+                            </div>
+                            <h1 class="text-2xl font-extrabold tracking-tight">Ashara Niyaaz</h1>
+                            <p class="text-xs text-brand-200 mt-1 font-medium">Member &amp; Admin Portal</p>
+                        </div>
+
+                        <div class="p-6 sm:p-7 space-y-5">
+                            <!-- Role Switcher -->
+                            <div class="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-2xl">
+                                <button type="button" onclick="setLoginRole('contributor')"
+                                    class="py-2.5 rounded-xl text-xs sm:text-sm font-bold transition flex items-center justify-center gap-1.5 ${!isAdmin ? 'bg-white text-brand-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'}">
+                                    <i class="fa-solid fa-user"></i> Contributor
+                                </button>
+                                <button type="button" onclick="setLoginRole('admin')"
+                                    class="py-2.5 rounded-xl text-xs sm:text-sm font-bold transition flex items-center justify-center gap-1.5 ${isAdmin ? 'bg-white text-brand-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'}">
+                                    <i class="fa-solid fa-user-shield"></i> Admin
+                                </button>
+                            </div>
+
+                            <!-- Login Form -->
+                            <form onsubmit="handleLogin(event)" class="space-y-4">
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1.5">
+                                        ${isAdmin ? 'Admin Username' : 'Contributor Username'}
+                                    </label>
+                                    <div class="relative">
+                                        <i class="fa-solid fa-user text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 text-sm"></i>
+                                        <input id="login-username" type="text" required autocomplete="username"
+                                            placeholder="${isAdmin ? 'Enter admin username' : 'Enter your username'}"
+                                            class="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 outline-none text-sm">
+                                    </div>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1.5">Password</label>
+                                    <div class="relative">
+                                        <i class="fa-solid fa-lock text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 text-sm"></i>
+                                        <input id="login-password" type="password" required autocomplete="current-password"
+                                            placeholder="Enter your password"
+                                            class="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:border-brand-500 focus:ring-2 focus:ring-brand-500/20 outline-none text-sm">
+                                    </div>
+                                </div>
+                                <button type="submit"
+                                    class="w-full py-3.5 rounded-xl bg-brand-700 hover:bg-brand-800 text-white font-bold text-sm shadow-md transition active:scale-[0.99]">
+                                    Sign In as ${isAdmin ? 'Admin' : 'Contributor'} <i class="fa-solid fa-arrow-right ml-1.5"></i>
+                                </button>
+                            </form>
+
+                            <!-- Quick Demo Fill -->
+                            <div class="pt-3 border-t border-slate-100">
+                                <p class="text-[11px] text-slate-400 text-center mb-2">Quick Fill Demo Credentials</p>
+                                <div class="grid grid-cols-2 gap-2">
+                                    <button type="button" onclick="quickFillDemo('contributor')"
+                                        class="py-2 px-3 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 transition">
+                                        Demo Member
+                                    </button>
+                                    <button type="button" onclick="quickFillDemo('admin')"
+                                        class="py-2 px-3 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 transition">
+                                        Demo Admin
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderAdminDashboard() {
+            const totalConfirmed = state.payments
+                .filter(p => p.status === 'confirmed')
+                .reduce((s, p) => s + Number(p.amount || 0), 0);
+
+            const pendingPayments = state.payments.filter(p => p.status === 'pending');
+            const paidThisMonthCount = state.contributors.filter(c => {
+                const p = getPaymentForMonth(c.id, CURRENT_MONTH_INDEX);
+                return p && p.status === 'confirmed';
+            }).length;
+
+            const isDueWindow = CURRENT_DAY >= 1 && CURRENT_DAY <= 5;
+            let tabContent = '';
+
+            if (state.adminTab === 'overview') {
+                const q = state.searchQuery.trim().toLowerCase();
+                const filtered = state.contributors.filter(c =>
+                    !q ||
+                    c.name.toLowerCase().includes(q) ||
+                    c.username.toLowerCase().includes(q) ||
+                    (c.phone && c.phone.includes(q))
+                );
+
+                const cards = filtered.map(c => {
+                    const cConfirmed = state.payments.filter(p => p.contributorId === c.id && p.status === 'confirmed');
+                    const totalPaid = cConfirmed.reduce((s, p) => s + Number(p.amount || 0), 0);
+                    const currPay = getPaymentForMonth(c.id, CURRENT_MONTH_INDEX);
+                    const unpaidPast = getUnpaidPastOrCurrentMonths(c.id).length;
+
+                    let statusBadge = `<span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-700">${unpaidPast} Due</span>`;
+                    if (currPay && currPay.status === 'confirmed' && unpaidPast === 0) {
+                        statusBadge = `<span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700"><i class="fa-solid fa-check mr-1"></i>Up to Date</span>`;
+                    } else if (currPay && currPay.status === 'pending') {
+                        statusBadge = `<span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800"><i class="fa-solid fa-clock mr-1"></i>Pending</span>`;
+                    }
+
+                    return `
+                        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs hover:border-brand-300 transition flex flex-col justify-between gap-3">
+                            <div class="flex items-start justify-between gap-2">
+                                <div class="flex items-center gap-3 min-w-0">
+                                    <div class="w-10 h-10 rounded-xl bg-brand-100 text-brand-800 font-extrabold flex items-center justify-center shrink-0">
+                                        ${escapeHtml(c.name.charAt(0).toUpperCase())}
+                                    </div>
+                                    <div class="min-w-0">
+                                        <h3 class="font-bold text-sm text-slate-900 truncate">${escapeHtml(c.name)}</h3>
+                                        <p class="text-[11px] text-slate-500 font-mono truncate">@${escapeHtml(c.username)} • ${escapeHtml(c.phone || 'No phone')}</p>
+                                    </div>
+                                </div>
+                                ${statusBadge}
+                            </div>
+
+                            <div class="flex items-center justify-between text-xs bg-slate-50 rounded-xl px-3 py-2">
+                                <span class="text-slate-500">Confirmed (${CURRENT_YEAR})</span>
+                                <span class="font-extrabold text-brand-700">${formatCurrency(totalPaid)} <span class="font-normal text-slate-400">(${cConfirmed.length}/12)</span></span>
+                            </div>
+
+                            <div class="grid grid-cols-3 gap-2">
+                                <button type="button" onclick="openContributorDetailModal('${c.id}')"
+                                    class="py-2 px-2 rounded-xl bg-brand-50 hover:bg-brand-100 text-brand-800 text-xs font-bold transition">
+                                    <i class="fa-solid fa-eye mr-1"></i> Overview
+                                </button>
+                                <button type="button" onclick="sendWhatsAppReminder('${c.id}')"
+                                    class="py-2 px-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold transition">
+                                    <i class="fa-brands fa-whatsapp mr-1"></i> Remind
+                                </button>
+                                <button type="button" onclick="openQuickMessageModal('${c.id}')"
+                                    class="py-2 px-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition">
+                                    <i class="fa-solid fa-bell mr-1"></i> Alert
+                                </button>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+
+                tabContent = `
+                    <div class="space-y-4 animate-fade-in">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div class="relative flex-1">
+                                <i class="fa-solid fa-magnifying-glass text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 text-sm"></i>
+                                <input type="text" value="${escapeHtml(state.searchQuery)}"
+                                    oninput="state.searchQuery=this.value; render();"
+                                    placeholder="Search contributors by name, username, or phone..."
+                                    class="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white border border-slate-200 focus:border-brand-500 outline-none text-sm">
+                            </div>
+                            <div class="flex flex-wrap gap-2">
+                                <button type="button" onclick="exportCSVReport()"
+                                    class="px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5">
+                                    <i class="fa-solid fa-file-excel text-emerald-600"></i> Excel (CSV)
+                                </button>
+                                <button type="button" onclick="exportPDFReport()"
+                                    class="px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5">
+                                    <i class="fa-solid fa-file-pdf text-rose-600"></i> PDF Report
+                                </button>
+                                <button type="button" onclick="openAddContributorModal()"
+                                    class="px-4 py-2.5 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-xs font-bold shadow-sm flex items-center gap-1.5">
+                                    <i class="fa-solid fa-user-plus"></i> Add Contributor
+                                </button>
+                            </div>
+                        </div>
+
+                        ${filtered.length > 0 ? `
+                            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                                ${cards}
+                            </div>
+                        ` : `
+                            <div class="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-3">
+                                <div class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+                                    <i class="fa-solid fa-users text-xl"></i>
+                                </div>
+                                <p class="text-sm font-semibold text-slate-600">No contributors found</p>
+                                <button type="button" onclick="openAddContributorModal()"
+                                    class="px-4 py-2 rounded-xl bg-brand-700 text-white text-xs font-bold">
+                                    + Add First Contributor
+                                </button>
+                            </div>
+                        `}
+                    </div>
+                `;
+            } else if (state.adminTab === 'approvals') {
+                const confirmedRecent = state.payments
+                    .filter(p => p.status === 'confirmed')
+                    .slice(0, 8);
+
+                tabContent = `
+                    <div class="space-y-5 animate-fade-in">
+                        <div class="space-y-3">
+                            <h2 class="text-base font-bold text-slate-800">Pending Payment Approvals (${pendingPayments.length})</h2>
+                            ${pendingPayments.length > 0 ? pendingPayments.map(p => {
+                                const c = state.contributors.find(item => item.id === p.contributorId);
+                                return `
+                                    <div class="bg-white rounded-2xl border border-amber-200 p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                        <div>
+                                            <div class="flex flex-wrap items-center gap-2">
+                                                <span class="font-bold text-sm text-slate-900">${escapeHtml(c ? c.name : 'Member')}</span>
+                                                <span class="text-xs font-bold px-2 py-0.5 rounded-full bg-brand-100 text-brand-800">${MONTHS[p.monthIndex]} ${p.year}</span>
+                                                <span class="text-sm font-extrabold text-emerald-700">${formatCurrency(p.amount)}</span>
+                                            </div>
+                                            <p class="text-xs text-slate-500 mt-1">
+                                                Via <strong>${escapeHtml(p.method)}</strong> • Ref: <span class="font-mono font-semibold text-slate-800">${escapeHtml(p.txRef)}</span> • ${escapeHtml(p.date)}
+                                            </p>
+                                        </div>
+                                        <div class="flex flex-wrap gap-2">
+                                            <button type="button" onclick="confirmPayment('${p.id}')"
+                                                class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5">
+                                                <i class="fa-solid fa-check"></i> Confirm
+                                            </button>
+                                            <button type="button" onclick="rejectPayment('${p.id}')"
+                                                class="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold">
+                                                Reject
+                                            </button>
+                                        </div>
+                                    </div>
+                                `;
+                            }).join('') : `
+                                <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-500 text-sm">
+                                    <i class="fa-solid fa-circle-check text-emerald-500 text-2xl mb-2 block"></i>
+                                    All caught up! No pending payments awaiting approval.
+                                </div>
+                            `}
+                        </div>
+
+                        ${confirmedRecent.length > 0 ? `
+                            <div class="space-y-2.5">
+                                <h3 class="text-sm font-bold text-slate-600">Recent Confirmed Payments</h3>
+                                <div class="space-y-2">
+                                    ${confirmedRecent.map(p => {
+                                        const c = state.contributors.find(item => item.id === p.contributorId);
+                                        return `
+                                            <div class="bg-white rounded-xl border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                                                <div class="text-xs">
+                                                    <span class="font-bold text-slate-800">${escapeHtml(c ? c.name : 'Member')}</span>
+                                                    <span class="text-slate-400 mx-1">•</span>
+                                                    <span class="font-semibold text-brand-700">${MONTHS[p.monthIndex]} ${p.year}</span>
+                                                    <span class="text-slate-400 mx-1">•</span>
+                                                    <span class="text-slate-600">${formatCurrency(p.amount)} (${escapeHtml(p.method)})</span>
+                                                </div>
+                                                <button type="button" onclick="sendWhatsAppReceipt('${p.id}')"
+                                                    class="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold">
+                                                    <i class="fa-brands fa-whatsapp mr-1"></i> Receipt
+                                                </button>
+                                            </div>
+                                        `;
+                                    }).join('')}
+                                </div>
+                            </div>
+                        ` : ''}
+                    </div>
+                `;
+            } else if (state.adminTab === 'notifications') {
+                tabContent = `
+                    <div class="space-y-4 animate-fade-in">
+                        <div class="flex items-center justify-between">
+                            <h2 class="text-base font-bold text-slate-800">Sent Alerts &amp; Confirmations</h2>
+                            <button type="button" onclick="openQuickMessageModal('ALL')"
+                                class="px-4 py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-xs font-bold flex items-center gap-1.5">
+                                <i class="fa-solid fa-paper-plane"></i> New Alert / Broadcast
+                            </button>
+                        </div>
+                        ${state.notifications.length > 0 ? state.notifications.map(n => {
+                            const target = n.contributorId === 'ALL'
+                                ? 'All Contributors'
+                                : (state.contributors.find(c => c.id === n.contributorId)?.name || 'Contributor');
+                            const isConfirm = n.type === 'confirmation';
+                            return `
+                                <div class="bg-white rounded-2xl border ${isConfirm ? 'border-emerald-200' : 'border-amber-200'} p-4">
+                                    <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+                                        <div class="flex items-center gap-2">
+                                            <span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${isConfirm ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}">
+                                                ${isConfirm ? 'Confirmation' : 'Alert'}
+                                            </span>
+                                            <span class="text-xs font-semibold text-slate-500">To: ${escapeHtml(target)}</span>
+                                        </div>
+                                        <span class="text-[11px] text-slate-400">${escapeHtml(n.date)}</span>
+                                    </div>
+                                    <h3 class="font-bold text-sm text-slate-800">${escapeHtml(n.title)}</h3>
+                                    <p class="text-xs text-slate-600 mt-1">${escapeHtml(n.message)}</p>
+                                </div>
+                            `;
+                        }).join('') : `
+                            <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-500 text-sm">
+                                No alerts sent yet.
+                            </div>
+                        `}
+                    </div>
+                `;
+            } else if (state.adminTab === 'settings') {
+                tabContent = `
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-5 animate-fade-in">
+                        <form onsubmit="handleSaveSettings(event)" class="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4 shadow-xs">
+                            <div>
+                                <h2 class="text-base font-bold text-slate-800">Admin &amp; Payment Settings</h2>
+                                <p class="text-xs text-slate-500 mt-0.5">Configure your real Admin login, GPay/UPI ID, and monthly amount.</p>
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Admin Username</label>
+                                    <input id="set-admin-user" type="text" required value="${escapeHtml(state.adminConfig.username)}"
+                                        class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 outline-none text-sm font-mono">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Admin Password</label>
+                                    <input id="set-admin-pass" type="text" required minlength="4" value="${escapeHtml(state.adminConfig.password)}"
+                                        class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 outline-none text-sm font-mono">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">GPay / UPI ID</label>
+                                    <input id="set-upi-id" type="text" required value="${escapeHtml(state.adminConfig.upiId)}"
+                                        class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 outline-none text-sm font-mono">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Payee Display Name</label>
+                                    <input id="set-payee-name" type="text" value="${escapeHtml(state.adminConfig.payeeName)}"
+                                        class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 outline-none text-sm">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-600 uppercase tracking-wider mb-1">Monthly Amount (₹)</label>
+                                    <input id="set-monthly-amt" type="number" min="1" required value="${getMonthlyAmount()}"
+                                        class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-brand-500 outline-none text-sm font-bold">
+                                </div>
+                            </div>
+                            <button type="submit" class="px-5 py-2.5 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-sm font-bold shadow-sm">
+                                <i class="fa-solid fa-floppy-disk mr-1.5"></i> Save Settings
+                            </button>
+                        </form>
+
+                        <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-4 shadow-xs h-fit">
+                            <div>
+                                <h3 class="text-sm font-bold text-slate-800">Start Fresh</h3>
+                                <p class="text-xs text-slate-500 mt-1">Remove the 3 sample demo contributors and their demo payments when you are ready to add your real group.</p>
+                            </div>
+                            <button type="button" onclick="openClearDemoConfirm()"
+                                class="w-full py-2.5 px-4 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-bold transition">
+                                <i class="fa-solid fa-broom mr-1.5"></i> Clear Demo Contributors
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }
+
+            return `
+                <header class="bg-brand-900 text-white sticky top-0 z-30 shadow-md">
+                    <div class="max-w-5xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
+                        <div class="flex items-center gap-3">
+                            <div class="w-10 h-10 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center">
+                                <i class="fa-solid fa-hand-holding-heart text-gold-400 text-lg"></i>
+                            </div>
+                            <div>
+                                <h1 class="font-extrabold text-base leading-tight">Ashara Niyaaz</h1>
+                                <p class="text-[11px] text-brand-200">Admin Portal • ${CURRENT_YEAR}</p>
+                            </div>
+                        </div>
+                        <button type="button" onclick="handleLogout()"
+                            class="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 transition">
+                            <i class="fa-solid fa-right-from-bracket"></i> Logout
+                        </button>
+                    </div>
+                </header>
+
+                <main class="max-w-5xl w-full mx-auto px-4 py-5 space-y-5 flex-1">
+                    ${isDueWindow ? `
+                        <div class="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                            <div class="flex items-center gap-2.5 text-amber-900 text-xs sm:text-sm font-medium">
+                                <i class="fa-solid fa-calendar-check text-amber-600 text-base"></i>
+                                <span><strong>Monthly Due Window Active (1st–5th):</strong> Today is ${CURRENT_DAY} ${MONTHS[CURRENT_MONTH_INDEX]}. Send a reminder to unpaid contributors!</span>
+                            </div>
+                            <button type="button" onclick="openQuickMessageModal('ALL')"
+                                class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold">
+                                Send Reminder
+                            </button>
+                        </div>
+                    ` : ''}
+
+                    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
+                            <p class="text-xs font-semibold text-slate-500">Total Collected</p>
+                            <p class="text-xl sm:text-2xl font-extrabold text-brand-700 mt-1">${formatCurrency(totalConfirmed)}</p>
+                        </div>
+                        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
+                            <p class="text-xs font-semibold text-slate-500">Contributors</p>
+                            <p class="text-xl sm:text-2xl font-extrabold text-slate-800 mt-1">${state.contributors.length}</p>
+                        </div>
+                        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
+                            <p class="text-xs font-semibold text-slate-500">Paid (${MONTHS[CURRENT_MONTH_INDEX].slice(0, 3)})</p>
+                            <p class="text-xl sm:text-2xl font-extrabold text-emerald-600 mt-1">${paidThisMonthCount} / ${state.contributors.length}</p>
+                        </div>
+                        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs">
+                            <p class="text-xs font-semibold text-slate-500">Pending Approvals</p>
+                            <p class="text-xl sm:text-2xl font-extrabold text-amber-600 mt-1">${pendingPayments.length}</p>
+                        </div>
+                    </div>
+
+                    <div class="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                        <button type="button" onclick="state.adminTab='overview'; render();"
+                            class="px-4 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap transition flex items-center gap-2 ${state.adminTab === 'overview' ? 'bg-brand-700 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}">
+                            <i class="fa-solid fa-users"></i> Contributors
+                        </button>
+                        <button type="button" onclick="state.adminTab='approvals'; render();"
+                            class="px-4 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap transition flex items-center gap-2 ${state.adminTab === 'approvals' ? 'bg-brand-700 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}">
+                            <i class="fa-solid fa-clipboard-check"></i> Approvals
+                            ${pendingPayments.length > 0 ? `<span class="px-2 py-0.5 text-xs rounded-full bg-amber-400 text-slate-900 font-bold">${pendingPayments.length}</span>` : ''}
+                        </button>
+                        <button type="button" onclick="state.adminTab='notifications'; render();"
+                            class="px-4 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap transition flex items-center gap-2 ${state.adminTab === 'notifications' ? 'bg-brand-700 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}">
+                            <i class="fa-solid fa-bell"></i> Alerts &amp; Messages
+                        </button>
+                        <button type="button" onclick="state.adminTab='settings'; render();"
+                            class="px-4 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap transition flex items-center gap-2 ${state.adminTab === 'settings' ? 'bg-brand-700 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}">
+                            <i class="fa-solid fa-gear"></i> Settings
+                        </button>
+                    </div>
+
+                    ${tabContent}
+                </main>
+            `;
+        }
+
+        function renderContributorDashboard() {
+            const uid = state.currentUser.id;
+            const contributorProfile = state.contributors.find(c => c.id === uid);
+            const myPayments = state.payments.filter(p => p.contributorId === uid);
+            const totalConfirmed = myPayments.filter(p => p.status === 'confirmed').reduce((s, p) => s + Number(p.amount || 0), 0);
+            const unreadCount = getUnreadNotificationCount(uid);
+            const isDueWindow = CURRENT_DAY >= 1 && CURRENT_DAY <= 5;
+            const currentMonthPayment = getPaymentForMonth(uid, CURRENT_MONTH_INDEX);
+            const showPasswordPrompt = contributorProfile && !contributorProfile.passwordChanged;
+            const perMonth = getMonthlyAmount();
+
+            let tabContent = '';
+
+            if (state.contributorTab === 'tracker') {
+                const unpaidPastOrCurrent = getUnpaidPastOrCurrentMonths(uid);
+
+                const monthCards = MONTHS.map((mName, idx) => {
+                    const payment = getPaymentForMonth(uid, idx);
+                    const isSelected = state.selectedMonthsForPayment.includes(idx);
+                    const isCurrent = idx === CURRENT_MONTH_INDEX;
+                    const isPast = idx < CURRENT_MONTH_INDEX;
+
+                    let cardStyle = 'bg-white border-slate-200 hover:border-brand-400';
+                    let badge = '';
+                    let actionLabel = 'Tap to Select';
+
+                    if (payment && payment.status === 'confirmed') {
+                        cardStyle = 'bg-emerald-50/70 border-emerald-200';
+                        badge = `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700"><i class="fa-solid fa-check mr-1"></i>Paid</span>`;
+                        actionLabel = `${escapeHtml(payment.method)} • Confirmed`;
+                    } else if (payment && payment.status === 'pending') {
+                        cardStyle = 'bg-amber-50/80 border-amber-300';
+                        badge = `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-700"><i class="fa-solid fa-clock mr-1"></i>Pending</span>`;
+                        actionLabel = `${escapeHtml(payment.method)} • Awaiting Admin`;
+                    } else if (isSelected) {
+                        cardStyle = 'bg-brand-50 border-brand-600 ring-2 ring-brand-500/25';
+                        badge = `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-brand-600 text-white"><i class="fa-solid fa-check mr-1"></i>Selected</span>`;
+                        actionLabel = `Ready to Pay ${formatCurrency(perMonth)}`;
+                    } else if (isPast) {
+                        cardStyle = 'bg-rose-50/60 border-rose-200 hover:border-rose-400';
+                        badge = `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">Overdue</span>`;
+                        actionLabel = 'Pay Pending Month';
+                    } else if (isCurrent) {
+                        cardStyle = 'bg-amber-50/50 border-amber-300 hover:border-brand-500';
+                        badge = `<span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">Due 1st–5th</span>`;
+                        actionLabel = `Tap to Pay ${formatCurrency(perMonth)}`;
+                    } else {
+                        badge = `<span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">Advance</span>`;
+                        actionLabel = 'Pay in Advance';
+                    }
+
+                    return `
+                        <button type="button" onclick="toggleMonthSelection(${idx})"
+                            class="text-left p-3.5 rounded-2xl border transition flex flex-col justify-between gap-2.5 ${cardStyle} ${payment ? 'cursor-default' : 'cursor-pointer active:scale-[0.98]'}">
+                            <div class="flex items-center justify-between gap-1 w-full">
+                                <span class="font-bold text-sm text-slate-800">${mName.slice(0, 3)} ${CURRENT_YEAR}</span>
+                                ${badge}
+                            </div>
+                            <div>
+                                <p class="text-base font-extrabold text-slate-900">${formatCurrency(perMonth)}</p>
+                                <p class="text-[11px] text-slate-500 mt-0.5 truncate">${actionLabel}</p>
+                            </div>
+                        </button>
+                    `;
+                }).join('');
+
+                tabContent = `
+                    <div class="space-y-4 animate-fade-in pb-20">
+                        <div class="bg-gradient-to-r from-brand-800 to-brand-700 text-white rounded-2xl p-4 sm:p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div>
+                                <div class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider bg-white/15 px-2.5 py-1 rounded-full text-gold-300 mb-2">
+                                    <i class="fa-solid fa-calendar-day"></i> Monthly Window: 1st – 5th of Every Month
+                                </div>
+                                <h2 class="text-lg font-extrabold">
+                                    ${currentMonthPayment
+                                        ? `${MONTHS[CURRENT_MONTH_INDEX]} Contribution ${currentMonthPayment.status === 'confirmed' ? 'Confirmed!' : 'Submitted (Pending)'}`
+                                        : (isDueWindow ? `${MONTHS[CURRENT_MONTH_INDEX]} Contribution Open Now!` : `Pay Pending or Advance Months Anytime`)}
+                                </h2>
+                                <p class="text-xs text-brand-100 mt-1">
+                                    Tap any unpaid past, current, or upcoming month below to pay ${formatCurrency(perMonth)} via GPay, PhonePe, Paytm, or UPI.
+                                </p>
+                            </div>
+                            ${unpaidPastOrCurrent.length > 0 ? `
+                                <button type="button" onclick="openPaymentModal([${unpaidPastOrCurrent.join(',')}])"
+                                    class="px-4 py-3 rounded-xl bg-gold-500 hover:bg-gold-600 text-slate-950 font-extrabold text-xs sm:text-sm shadow-sm whitespace-nowrap transition">
+                                    <i class="fa-brands fa-google-pay text-base mr-1"></i>
+                                    Pay Due (${formatCurrency(unpaidPastOrCurrent.length * perMonth)})
+                                </button>
+                            ` : ''}
+                        </div>
+
+                        <div>
+                            <div class="flex items-center justify-between mb-2.5">
+                                <h3 class="text-sm font-bold text-slate-700">${CURRENT_YEAR} Monthly Contributions</h3>
+                                ${state.selectedMonthsForPayment.length > 0 ? `
+                                    <button type="button" onclick="state.selectedMonthsForPayment=[]; render();"
+                                        class="text-xs font-semibold text-rose-600 hover:underline">
+                                        Clear Selection (${state.selectedMonthsForPayment.length})
+                                    </button>
+                                ` : ''}
+                            </div>
+                            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                                ${monthCards}
+                            </div>
+                        </div>
+
+                        ${state.selectedMonthsForPayment.length > 0 ? `
+                            <div class="fixed bottom-4 left-1/2 -translate-x-1/2 w-[calc(100%-2rem)] max-w-xl bg-slate-900 text-white rounded-2xl shadow-2xl p-3.5 px-4 flex items-center justify-between gap-3 z-30 animate-fade-in">
+                                <div>
+                                    <p class="text-xs text-slate-300">${state.selectedMonthsForPayment.length} ${state.selectedMonthsForPayment.length > 1 ? 'months' : 'month'} selected</p>
+                                    <p class="text-lg font-extrabold text-gold-400">${formatCurrency(state.selectedMonthsForPayment.length * perMonth)}</p>
+                                </div>
+                                <button type="button" onclick="openPaymentModal(state.selectedMonthsForPayment)"
+                                    class="px-5 py-2.5 rounded-xl bg-brand-500 hover:bg-brand-600 text-white font-bold text-sm shadow-md">
+                                    Proceed to Pay <i class="fa-solid fa-arrow-right ml-1"></i>
+                                </button>
+                            </div>
+                        ` : ''}
+                    </div>
+                `;
+            } else if (state.contributorTab === 'history') {
+                const sorted = [...myPayments].sort((a, b) => b.monthIndex - a.monthIndex);
+                tabContent = `
+                    <div class="space-y-3 animate-fade-in">
+                        <h2 class="text-base font-bold text-slate-800">My Payment History</h2>
+                        ${sorted.length > 0 ? sorted.map(p => `
+                            <div class="bg-white rounded-2xl border border-slate-200 p-4 flex items-center justify-between gap-3">
+                                <div>
+                                    <div class="flex items-center gap-2">
+                                        <span class="font-bold text-sm text-slate-800">${MONTHS[p.monthIndex]} ${p.year}</span>
+                                        <span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${p.status === 'confirmed' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}">
+                                            ${p.status === 'confirmed' ? 'Confirmed' : 'Pending Approval'}
+                                        </span>
+                                    </div>
+                                    <p class="text-xs text-slate-500 mt-1">
+                                        ${escapeHtml(p.method)} • Ref: <span class="font-mono font-semibold text-slate-700">${escapeHtml(p.txRef)}</span> • ${escapeHtml(p.date)}
+                                    </p>
+                                </div>
+                                <span class="font-extrabold text-base text-slate-900">${formatCurrency(p.amount)}</span>
+                            </div>
+                        `).join('') : `
+                            <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-500 text-sm">
+                                No payments submitted yet. Select a month in the tracker to contribute.
+                            </div>
+                        `}
+                    </div>
+                `;
+            } else if (state.contributorTab === 'messages') {
+                const myNotifs = getContributorNotifications(uid);
+                tabContent = `
+                    <div class="space-y-3 animate-fade-in">
+                        <div class="flex items-center justify-between">
+                            <h2 class="text-base font-bold text-slate-800">Admin Alerts &amp; Confirmations</h2>
+                            <span class="text-xs text-slate-500">${myNotifs.length} messages</span>
+                        </div>
+                        ${myNotifs.length > 0 ? myNotifs.map(n => {
+                            const isConfirm = n.type === 'confirmation';
+                            return `
+                                <div class="bg-white rounded-2xl border ${isConfirm ? 'border-emerald-200' : 'border-amber-200'} p-4 shadow-xs">
+                                    <div class="flex items-center justify-between gap-2 mb-1">
+                                        <span class="text-xs font-bold px-2.5 py-0.5 rounded-full ${isConfirm ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}">
+                                            <i class="fa-solid ${isConfirm ? 'fa-circle-check' : 'fa-bell'} mr-1"></i>
+                                            ${isConfirm ? 'Confirmation from Admin' : 'Alert from Admin'}
+                                        </span>
+                                        <span class="text-[11px] text-slate-400">${escapeHtml(n.date)}</span>
+                                    </div>
+                                    <h3 class="font-bold text-sm text-slate-800 mt-1">${escapeHtml(n.title)}</h3>
+                                    <p class="text-xs text-slate-600 mt-1 leading-relaxed">${escapeHtml(n.message)}</p>
+                                </div>
+                            `;
+                        }).join('') : `
+                            <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-slate-500 text-sm">
+                                No messages from Admin yet.
+                            </div>
+                        `}
+                    </div>
+                `;
+            }
+
+            return `
+                <header class="bg-brand-900 text-white sticky top-0 z-30 shadow-md">
+                    <div class="max-w-4xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div class="w-10 h-10 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center font-bold text-gold-400 shrink-0">
+                                ${escapeHtml(state.currentUser.name.charAt(0).toUpperCase())}
+                            </div>
+                            <div class="min-w-0">
+                                <h1 class="font-extrabold text-base leading-tight truncate">${escapeHtml(state.currentUser.name)}</h1>
+                                <p class="text-[11px] text-brand-200 truncate">Ashara Niyaaz • Paid ${formatCurrency(totalConfirmed)}</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <button type="button" onclick="openChangePasswordModal()"
+                                class="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 transition" title="Change Password">
+                                <i class="fa-solid fa-key text-gold-300"></i>
+                                <span class="hidden sm:inline">Change Password</span>
+                            </button>
+                            <button type="button" onclick="state.contributorTab='messages'; markAllNotificationsRead();"
+                                class="relative p-2.5 rounded-xl bg-white/10 hover:bg-white/20 transition" title="Notifications">
+                                <i class="fa-solid fa-bell text-sm"></i>
+                                ${unreadCount > 0 ? `<span class="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">${unreadCount}</span>` : ''}
+                            </button>
+                            <button type="button" onclick="handleLogout()"
+                                class="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 transition">
+                                <i class="fa-solid fa-right-from-bracket"></i> Logout
+                            </button>
+                        </div>
+                    </div>
+                </header>
+
+                <main class="max-w-4xl w-full mx-auto px-4 py-5 space-y-5 flex-1">
+                    ${showPasswordPrompt ? `
+                        <div class="bg-blue-50 border border-blue-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                            <div class="flex items-center gap-2.5 text-blue-900 text-xs sm:text-sm">
+                                <i class="fa-solid fa-shield-halved text-blue-600 text-base"></i>
+                                <span>You are using the initial password set by Admin. We recommend changing it to your own password.</span>
+                            </div>
+                            <button type="button" onclick="openChangePasswordModal()"
+                                class="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold whitespace-nowrap">
+                                <i class="fa-solid fa-key mr-1"></i> Change Password
+                            </button>
+                        </div>
+                    ` : ''}
+
+                    <div class="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                        <button type="button" onclick="state.contributorTab='tracker'; render();"
+                            class="px-4 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap transition flex items-center gap-2 ${state.contributorTab === 'tracker' ? 'bg-brand-700 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}">
+                            <i class="fa-solid fa-calendar-days"></i> Monthly Tracker
+                        </button>
+                        <button type="button" onclick="state.contributorTab='history'; render();"
+                            class="px-4 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap transition flex items-center gap-2 ${state.contributorTab === 'history' ? 'bg-brand-700 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}">
+                            <i class="fa-solid fa-receipt"></i> Payment History
+                        </button>
+                        <button type="button" onclick="state.contributorTab='messages'; markAllNotificationsRead();"
+                            class="px-4 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap transition flex items-center gap-2 ${state.contributorTab === 'messages' ? 'bg-brand-700 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}">
+                            <i class="fa-solid fa-bell"></i> Alerts &amp; Messages
+                            ${unreadCount > 0 ? `<span class="px-2 py-0.5 text-xs rounded-full bg-rose-500 text-white font-bold">${unreadCount}</span>` : ''}
+                        </button>
+                    </div>
+
+                    ${tabContent}
+                </main>
+            `;
+        }
+
+        function render() {
+            const root = document.getElementById('app');
+            if (!root) return;
+
+            if (!state.currentUser) {
+                root.innerHTML = renderLoginScreen();
+            } else if (state.currentUser.role === 'admin') {
+                root.innerHTML = renderAdminDashboard();
+            } else {
+                root.innerHTML = renderContributorDashboard();
+            }
+        }
+
+        /* =========================================================
+           11. EXPOSE HANDLERS TO GLOBAL WINDOW & BOOTSTRAP
+        ========================================================= */
+        Object.assign(window, {
+            state,
+            render,
+            closeModal,
+            copyToClipboard,
+            setLoginRole,
+            quickFillDemo,
+            handleLogin,
+            handleLogout,
+            openAddContributorModal,
+            handleAddContributor,
+            openContributorDetailModal,
+            adminRecordCashPayment,
+            openEditContributorLoginModal,
+            handleEditContributorLogin,
+            openDeleteContributorConfirm,
+            handleDeleteContributor,
+            confirmPayment,
+            rejectPayment,
+            openQuickMessageModal,
+            handleSendMessage,
+            sendWhatsAppReminder,
+            sendWhatsAppLogin,
+            sendWhatsAppReceipt,
+            exportCSVReport,
+            exportPDFReport,
+            handleSaveSettings,
+            openClearDemoConfirm,
+            handleClearDemoData,
+            toggleMonthSelection,
+            selectPaymentMethod,
+            openPaymentModal,
+            handleSubmitPayment,
+            markAllNotificationsRead,
+            openChangePasswordModal,
+            handleChangePassword
+        });
+
+        // Render immediately, then connect cloud sync
+        render();
+        initCloudStorage();
+    </script>
+</body>
+</html>

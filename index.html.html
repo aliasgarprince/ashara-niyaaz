@@ -10,6 +10,7 @@
     <meta name="apple-mobile-web-app-title" content="Ashara Niyaaz" />
     <title>Ashara Niyaaz — Contribution Tracker</title>
     <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -354,6 +355,7 @@
             overviewUnpaidTab: 'current',
             approvalsFilter: 'pending',
             adminSearch: '',
+            sheetSearch: '',
             selectedHijriYear: defaultHijriYear,
             selectedMonths: [],
             selectedPayMethod: 'GPay',
@@ -445,7 +447,7 @@
             }
         }
 
-        async function sendEmailJS({ toEmail, toName, subject, message, receiptPngDataUrl = '', receiptFilename = 'Ashara_Niyaaz_Receipt.png' }) {
+        async function sendEmailJS({ toEmail, toName, subject, message, receiptPngDataUrl = '', receiptHtml = '', receiptFilename = 'Ashara_Niyaaz_Receipt.png' }) {
             const { emailjsServiceId, emailjsTemplateId, emailjsPublicKey } = state.settings;
             if (!emailjsServiceId || !emailjsTemplateId || !emailjsPublicKey) {
                 return { ok: false, reason: 'not_configured' };
@@ -462,12 +464,14 @@
                 title: subject || 'Ashara Niyaaz Notification',
                 message: message || ''
             };
-            const fullParams = receiptPngDataUrl ? {
+            const fullParams = (receiptPngDataUrl || receiptHtml) ? {
                 ...baseParams,
-                receipt_png: receiptPngDataUrl,
-                attachment: receiptPngDataUrl,
-                receipt_filename: receiptFilename,
-                receipt_img_html: `<div style="margin-top:16px;text-align:center;"><img src="${receiptPngDataUrl}" alt="Ashara Niyaaz Official Receipt" style="max-width:100%;width:420px;border-radius:12px;border:1px solid #e2e8f0;" /></div>`
+                ...(receiptPngDataUrl ? {
+                    receipt_png: receiptPngDataUrl,
+                    attachment: receiptPngDataUrl,
+                    receipt_filename: receiptFilename
+                } : {}),
+                receipt_img_html: receiptHtml || (receiptPngDataUrl ? `<div style="margin-top:16px;text-align:center;"><img src="${receiptPngDataUrl}" alt="Ashara Niyaaz Official Receipt" style="max-width:100%;width:420px;border-radius:12px;border:1px solid #e2e8f0;" /></div>` : '')
             } : baseParams;
 
             async function postEmail(params) {
@@ -1366,27 +1370,159 @@
             return canvas.toDataURL('image/png');
         }
 
-        function generateCompactReceiptPNGDataUrl(payment, mode = 'official') {
-            const fullUrl = generateReceiptPNGDataUrl(payment, mode);
-            try {
-                // Also create a scaled canvas (~440x602) so base64 stays compact for EmailJS
-                const srcCanvas = document.createElement('canvas');
-                srcCanvas.width = 440;
-                srcCanvas.height = 602;
-                const ctx = srcCanvas.getContext('2d');
-                // Redraw cleanly at compact scale by drawing full receipt? Image load is async,
-                // so return fullUrl if small enough, otherwise draw directly at 0.58 scale synchronously:
-                if (fullUrl.length <= 46000) return fullUrl;
+        function generateEmailReceiptPNGDataUrl(payment, mode = 'official') {
+            // Render a crisp, compact PNG directly sized to stay safely under EmailJS's 50KB parameter limit
+            const renderScaled = (scale) => {
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.round(760 * scale);
+                canvas.height = Math.round(1040 * scale);
+                const ctx = canvas.getContext('2d');
+                ctx.scale(scale, scale);
 
-                ctx.scale(440 / 760, 602 / 1040);
-                // Fallback: use JPEG data URL only if PNG is huge, else return full PNG
-                const tempImg = document.createElement('canvas');
-                tempImg.width = 760;
-                tempImg.height = 1040;
-                return fullUrl;
-            } catch (e) {
-                return fullUrl;
+                const isConfirmed = mode === 'official' || (mode === 'auto' && payment.status === 'approved');
+                const headerBg = isConfirmed ? '#064e3b' : '#92400e';
+                const badgeBg = isConfirmed ? '#d1fae5' : '#fef3c7';
+                const badgeText = isConfirmed ? '#065f46' : '#92400e';
+                const statusTitle = isConfirmed ? 'OFFICIAL PAYMENT RECEIPT' : 'CONTRIBUTION PAYMENT SLIP';
+                const statusBadge = isConfirmed ? 'CONFIRMED & APPROVED' : 'SUBMITTED — PENDING APPROVAL';
+
+                ctx.fillStyle = '#f8fafc';
+                ctx.fillRect(0, 0, 760, 1040);
+                drawRoundRect(ctx, 32, 32, 696, 976, 26);
+                ctx.fillStyle = '#ffffff';
+                ctx.fill();
+                ctx.strokeStyle = '#e2e8f0';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                ctx.save();
+                drawRoundRect(ctx, 32, 32, 696, 200, 26);
+                ctx.clip();
+                ctx.fillStyle = headerBg;
+                ctx.fillRect(32, 32, 696, 200);
+                ctx.restore();
+
+                ctx.fillStyle = '#fde68a';
+                ctx.font = 'bold 18px Georgia, serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('ASHARA NIYAAZ CONTRIBUTION TRACKER', 380, 82);
+
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 31px Georgia, serif';
+                ctx.fillText(statusTitle, 380, 128);
+
+                drawRoundRect(ctx, 200, 152, 360, 42, 21);
+                ctx.fillStyle = badgeBg;
+                ctx.fill();
+                ctx.fillStyle = badgeText;
+                ctx.font = 'bold 15px sans-serif';
+                ctx.fillText(statusBadge, 380, 179);
+
+                drawRoundRect(ctx, 72, 256, 616, 124, 18);
+                ctx.fillStyle = '#f0fdf4';
+                ctx.fill();
+                ctx.strokeStyle = '#bbf7d0';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                ctx.fillStyle = '#047857';
+                ctx.font = '600 15px sans-serif';
+                ctx.fillText('TOTAL CONTRIBUTION AMOUNT', 380, 292);
+                ctx.fillStyle = '#064e3b';
+                ctx.font = '800 46px sans-serif';
+                ctx.fillText(formatCurrency(payment.amount), 380, 352);
+
+                const monthsList = Array.isArray(payment.months) && payment.months.length ? payment.months : (payment.month !== undefined ? [payment.month] : []);
+                const isMultiMonth = monthsList.length > 1;
+                const payDt = payment.paymentDate || payment.createdAt || Date.now();
+                const kanzMonths = getPaymentMonthsRangeKanz(monthsList, payment.hijriYear || payment.year || defaultHijriYear);
+
+                const rows = [
+                    ['Receipt ID', (payment.id || '').toUpperCase().slice(0, 16)],
+                    ['Contributor', payment.contributorName || 'Member'],
+                    [isMultiMonth ? 'Months (From – To)' : 'Hijri Month', getPaymentMonthsLabel(payment)],
+                    ['Hijri Month (Kanz)', kanzMonths],
+                    ['Hijri Date (Bohra)', payment.hijriDate || formatHijriDate(payDt)],
+                    ['Gregorian Date', formatGregDate(payDt)],
+                    ['Payment Method', payment.method || 'UPI'],
+                    ['Ref / UTR No.', payment.reference || 'N/A'],
+                    ['Received By', state.settings.payeeName || 'Ashara Niyaaz Admin']
+                ];
+
+                let y = 424;
+                ctx.textAlign = 'left';
+                rows.forEach(([label, val], idx) => {
+                    if (idx > 0) {
+                        ctx.strokeStyle = '#f1f5f9';
+                        ctx.lineWidth = 1.5;
+                        ctx.beginPath();
+                        ctx.moveTo(72, y - 26);
+                        ctx.lineTo(688, y - 26);
+                        ctx.stroke();
+                    }
+                    ctx.fillStyle = '#64748b';
+                    ctx.font = '500 16px sans-serif';
+                    ctx.fillText(label, 80, y);
+
+                    ctx.textAlign = 'right';
+                    ctx.fillStyle = '#0f172a';
+                    const valStr = String(val || '');
+                    ctx.font = valStr.length > 34 ? '700 14px sans-serif' : '700 17px sans-serif';
+                    ctx.fillText(valStr.length > 52 ? valStr.slice(0, 51) + '…' : valStr, 680, y);
+                    ctx.textAlign = 'left';
+                    y += 48;
+                });
+
+                ctx.textAlign = 'center';
+                ctx.fillStyle = '#059669';
+                ctx.font = '600 17px Georgia, serif';
+                ctx.fillText('JazakAllah Khair for your generous contribution.', 380, 938);
+                ctx.fillStyle = '#94a3b8';
+                ctx.font = '500 13px sans-serif';
+                ctx.fillText(`© ${new Date().getFullYear()} Ashara Niyaaz • Digitally Generated`, 380, 972);
+
+                return canvas.toDataURL('image/png');
+            };
+
+            // Try 0.62 -> 0.50 -> 0.42 scale so the PNG stays under ~38KB for EmailJS 50KB variable limit
+            for (const sc of [0.62, 0.50, 0.42, 0.36]) {
+                const url = renderScaled(sc);
+                if (url.length <= 38000) return url;
             }
+            return renderScaled(0.32);
+        }
+
+        function buildReceiptEmailHtml(payment) {
+            const payDt = payment.paymentDate || payment.createdAt || Date.now();
+            const monthsList = Array.isArray(payment.months) && payment.months.length ? payment.months : (payment.month !== undefined ? [payment.month] : []);
+            const isMulti = monthsList.length > 1;
+            const rows = [
+                ['Receipt ID', (payment.id || '').toUpperCase().slice(0, 16)],
+                ['Contributor', payment.contributorName || 'Member'],
+                [isMulti ? 'Months (From – To)' : 'Hijri Month', getPaymentMonthsLabel(payment)],
+                ['Hijri Date (Bohra)', payment.hijriDate || formatHijriDate(payDt)],
+                ['Gregorian Date', formatGregDate(payDt)],
+                ['Payment Method', payment.method || 'UPI'],
+                ['Ref / UTR No.', payment.reference || 'N/A'],
+                ['Received By', state.settings.payeeName || 'Ashara Niyaaz Admin']
+            ];
+            return `<div style="max-width:460px;margin:18px auto;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;font-family:Arial,sans-serif;background:#ffffff;">
+                <div style="background:#064e3b;color:#ffffff;padding:20px;text-align:center;">
+                    <div style="font-size:11px;letter-spacing:1px;color:#fde68a;font-weight:bold;">ASHARA NIYAAZ CONTRIBUTION TRACKER</div>
+                    <div style="font-size:20px;font-weight:bold;margin-top:6px;">OFFICIAL PAYMENT RECEIPT</div>
+                    <div style="display:inline-block;margin-top:10px;padding:4px 14px;border-radius:999px;background:#d1fae5;color:#065f46;font-size:11px;font-weight:bold;">CONFIRMED &amp; APPROVED</div>
+                </div>
+                <div style="padding:16px 20px;">
+                    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:14px;text-align:center;margin-bottom:14px;">
+                        <div style="font-size:11px;color:#047857;font-weight:bold;">TOTAL CONTRIBUTION AMOUNT</div>
+                        <div style="font-size:28px;font-weight:800;color:#064e3b;margin-top:4px;">${escapeHtml(formatCurrency(payment.amount))}</div>
+                    </div>
+                    <table style="width:100%;border-collapse:collapse;font-size:13px;">
+                        ${rows.map(([k, v]) => `<tr><td style="padding:7px 0;border-bottom:1px solid #f1f5f9;color:#64748b;">${escapeHtml(k)}</td><td style="padding:7px 0;border-bottom:1px solid #f1f5f9;color:#0f172a;font-weight:bold;text-align:right;">${escapeHtml(v)}</td></tr>`).join('')}
+                    </table>
+                    <div style="text-align:center;color:#059669;font-weight:bold;font-size:13px;margin-top:14px;">JazakAllah Khair for your generous contribution.</div>
+                </div>
+            </div>`;
         }
 
         function downloadDataUrl(dataUrl, filename) {
@@ -1824,6 +1960,115 @@
             }
         }
 
+        function exportExcelWorkbook() {
+            const yr = Number(state.selectedHijriYear);
+            let maxMonthIdx = 11;
+            if (yr === todayHijri.year) maxMonthIdx = todayHijri.month;
+            else if (yr > todayHijri.year) maxMonthIdx = -1;
+
+            const shortMonths = HIJRI_MONTHS.map(m => m.split(' ')[0]);
+            const headers = [
+                'Sr. No.', 'Contributor Name', 'Monthly Rate (INR)',
+                ...HIJRI_MONTHS.map((m, i) => `${i + 1}. ${m}`),
+                'Paid Months', 'Total Paid (INR)', 'Due Months', 'Total Due (INR)', 'Overall All-Time (INR)'
+            ];
+
+            const monthTotals = new Array(12).fill(0);
+            let sumPaid = 0, sumDue = 0, sumAllTime = 0;
+
+            const sheetRows = [headers];
+            state.contributors.forEach((c, idx) => {
+                const unitAmt = Number(c.monthlyAmount || state.settings.defaultAmount || 500);
+                let paidMo = 0, dueMo = 0, paidYrAmt = 0;
+                const monthCells = [];
+
+                for (let m = 0; m < 12; m++) {
+                    const st = getMonthPaymentStatus(c.id, yr, m);
+                    if (st.status === 'approved') {
+                        const msLen = Math.max(1, Array.isArray(st.payment?.months) ? st.payment.months.length : 1);
+                        const perMo = Math.round((Number(st.payment?.amount) || unitAmt) / msLen);
+                        monthCells.push(perMo);
+                        monthTotals[m] += perMo;
+                        paidMo++;
+                        paidYrAmt += perMo;
+                    } else if (st.status === 'pending') {
+                        monthCells.push('Pending');
+                    } else {
+                        if (m <= maxMonthIdx) {
+                            monthCells.push('DUE');
+                            dueMo++;
+                        } else {
+                            monthCells.push('-');
+                        }
+                    }
+                }
+
+                const dueAmt = dueMo * unitAmt;
+                const allTimeAmt = state.payments
+                    .filter(p => p.contributorId === c.id && p.status === 'approved')
+                    .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+
+                sumPaid += paidYrAmt;
+                sumDue += dueAmt;
+                sumAllTime += allTimeAmt;
+
+                sheetRows.push([
+                    idx + 1,
+                    c.name || '',
+                    unitAmt,
+                    ...monthCells,
+                    `${paidMo}/12`,
+                    paidYrAmt,
+                    dueMo,
+                    dueAmt,
+                    allTimeAmt
+                ]);
+            });
+
+            sheetRows.push([
+                '', 'GRAND TOTAL', '',
+                ...monthTotals,
+                '', sumPaid, '', sumDue, sumAllTime
+            ]);
+
+            if (window.XLSX) {
+                const wb = window.XLSX.utils.book_new();
+                const ws1 = window.XLSX.utils.aoa_to_sheet(sheetRows);
+                ws1['!cols'] = [
+                    { wch: 7 }, { wch: 24 }, { wch: 15 },
+                    ...Array(12).fill({ wch: 16 }),
+                    { wch: 12 }, { wch: 15 }, { wch: 11 }, { wch: 15 }, { wch: 18 }
+                ];
+                window.XLSX.utils.book_append_sheet(wb, ws1, `Sheet ${yr} AH`);
+
+                const txRows = [
+                    ['Receipt ID', 'Contributor', 'Hijri Year', 'Hijri Month(s)', 'Amount (INR)', 'Status', 'Method', 'Ref/UTR', 'Hijri Date', 'Gregorian Date']
+                ];
+                state.payments
+                    .filter(p => Number(p.hijriYear || p.year) === yr)
+                    .forEach(p => {
+                        txRows.push([
+                            p.id, p.contributorName || '', `${yr} AH`, getPaymentMonthsLabel(p),
+                            Number(p.amount) || 0, p.status || '', p.method || '', p.reference || '',
+                            p.hijriDate || '', formatGregDate(p.paymentDate || p.createdAt)
+                        ]);
+                    });
+                const ws2 = window.XLSX.utils.aoa_to_sheet(txRows);
+                ws2['!cols'] = [{ wch: 18 }, { wch: 22 }, { wch: 10 }, { wch: 26 }, { wch: 13 }, { wch: 11 }, { wch: 12 }, { wch: 18 }, { wch: 20 }, { wch: 14 }];
+                window.XLSX.utils.book_append_sheet(wb, ws2, `Transactions ${yr} AH`);
+
+                window.XLSX.writeFile(wb, `Ashara_Niyaaz_${yr}_AH_Excel_Sheet.xlsx`);
+                showToast(`Downloaded Excel Sheet (${yr} AH .xlsx)!`, 'success');
+            } else {
+                const csv = sheetRows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                downloadDataUrl(url, `Ashara_Niyaaz_${yr}_AH_Excel_Sheet.csv`);
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                showToast(`Downloaded Sheet (${yr} AH .csv)!`, 'success');
+            }
+        }
+
         function exportYearCSV() {
             const yr = state.selectedHijriYear;
             const rows = [
@@ -2230,7 +2475,7 @@
                                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
                         </div>
                         <div>
-                            <label class="block text-xs font-semibold text-slate-700 mb-1">Upload Payment Screenshot <span class="text-slate-400 font-normal">(Optional)</span></label>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Upload Payment Screenshot <span class="text-rose-600 font-bold">* (Required)</span></label>
                             <div id="pay-screenshot-box" class="rounded-xl border border-dashed border-emerald-300 bg-emerald-50/40 p-3">
                                 ${state.pendingScreenshotDataUrl ? `
                                     <div class="flex items-center gap-3">
@@ -2276,6 +2521,16 @@
             e.preventDefault();
             const me = getCurrentContributor();
             if (!me || !state.selectedMonths.length) return;
+
+            if (!state.pendingScreenshotDataUrl) {
+                showToast('Please upload your payment screenshot before submitting.', 'error');
+                const box = document.getElementById('pay-screenshot-box');
+                if (box) {
+                    box.classList.add('border-rose-500', 'bg-rose-50');
+                    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+                return;
+            }
 
             const rawRef = (document.getElementById('pay-ref')?.value || '').trim();
             const note = (document.getElementById('pay-note')?.value || '').trim();
@@ -2447,6 +2702,8 @@
             await saveDocCloud('notifications', notif.id, notif);
 
             const officialPngUrl = generateReceiptPNGDataUrl(payment, 'official');
+            const emailCompactPngUrl = generateEmailReceiptPNGDataUrl(payment, 'official');
+            const receiptEmailHtml = buildReceiptEmailHtml(payment);
             const receiptFileName = `Ashara_Niyaaz_Receipt_${(payment.contributorName || 'member').replace(/\s+/g, '_')}.png`;
 
             let emailStatus = null;
@@ -2457,7 +2714,8 @@
                         toName: contributor.name,
                         subject: `Ashara Niyaaz Payment Confirmed — ${getPaymentMonthsLabel(payment)}`,
                         message: msg,
-                        receiptPngDataUrl: officialPngUrl,
+                        receiptPngDataUrl: emailCompactPngUrl,
+                        receiptHtml: receiptEmailHtml,
                         receiptFilename: receiptFileName
                     });
                     if (res.ok) {
@@ -2550,6 +2808,16 @@
                     state.notifications.unshift(rejNotif);
                     state.seenNotificationIds.add(rejNotif.id);
                     await saveDocCloud('notifications', rejNotif.id, rejNotif);
+
+                    const rejContrib = state.contributors.find(c => c.id === p.contributorId);
+                    if (rejContrib) {
+                        if (state.settings.autoEmailContributor !== false && rejContrib.email && state.settings.emailjsServiceId) {
+                            sendEmailJS({ toEmail: rejContrib.email, toName: rejContrib.name, subject: rejNotif.title, message: rejNotif.message }).catch(() => {});
+                        }
+                        if (state.settings.autoWaEnabled && rejContrib.phone) {
+                            sendBackgroundWhatsApp({ phone: rejContrib.phone, name: rejContrib.name, message: `${rejNotif.title}\n\n${rejNotif.message}`, meta: { type: 'payment_rejected' } }).catch(() => {});
+                        }
+                    }
 
                     // Pop-up notification in Admin's notification bar right on rejection
                     triggerDeviceNotification(
@@ -2972,28 +3240,37 @@
             state.seenNotificationIds.add(notif.id);
             await saveDocCloud('notifications', notif.id, notif);
 
+            const sendViaEmail = document.getElementById('alert-send-email')?.checked ?? (state.settings.autoEmailContributor !== false);
+            const sendViaWa = document.getElementById('alert-send-wa')?.checked ?? !!state.settings.autoWaEnabled;
+
             const recipients = targetId === 'all'
                 ? state.contributors
                 : state.contributors.filter(c => c.id === targetId);
 
+            const emailConfigured = !!(state.settings.emailjsServiceId && state.settings.emailjsTemplateId && state.settings.emailjsPublicKey);
+            const waConfigured = !!(state.settings.autoWaEnabled && (state.settings.waWebhookUrl || (state.settings.waMetaPhoneId && state.settings.waMetaToken)));
+
             let emailSentCount = 0;
             let waSentCount = 0;
             for (const c of recipients) {
-                if (state.settings.autoEmailContributor !== false && c.email && state.settings.emailjsServiceId) {
+                if (sendViaEmail && emailConfigured && c.email) {
                     const eRes = await sendEmailJS({ toEmail: c.email, toName: c.name, subject: title, message });
                     if (eRes.ok) emailSentCount++;
                 }
-                if (state.settings.autoWaEnabled && c.phone) {
+                if (sendViaWa && waConfigured && c.phone) {
                     const wRes = await sendBackgroundWhatsApp({ phone: c.phone, name: c.name, message: `${title}\n\n${message}`, meta: { type: 'broadcast_alert' } });
                     if (wRes.ok) waSentCount++;
                 }
             }
 
             const extras = [];
-            if (emailSentCount) extras.push(`${emailSentCount} email(s)`);
+            if (emailSentCount) extras.push(`${emailSentCount} Email(s)`);
             if (waSentCount) extras.push(`${waSentCount} WhatsApp`);
-            const suffix = extras.length ? ` + ${extras.join(' & ')} sent` : '';
+            const suffix = extras.length ? ` + ${extras.join(' & ')} sent automatically` : '';
             showToast((targetId === 'all' ? 'Broadcast sent to everyone' : 'Announcement sent') + suffix + '!', 'success');
+            if (sendViaEmail && !emailConfigured) {
+                showToast('Tip: Add EmailJS keys in Admin → Settings to auto-deliver alert emails.', 'info');
+            }
             render();
         }
 
@@ -4084,6 +4361,159 @@
                         </div>
                     ` : `<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">No contributors found. Tap <strong>Add Contributor</strong> to get started.</div>`}
                 `;
+            } else if (state.adminTab === 'sheet') {
+                let maxMonthIdx = 11;
+                if (yr === todayHijri.year) maxMonthIdx = todayHijri.month;
+                else if (yr > todayHijri.year) maxMonthIdx = -1;
+
+                const sq = (state.sheetSearch || '').trim().toLowerCase();
+                const sheetContributors = state.contributors.filter(c =>
+                    !sq || (c.name || '').toLowerCase().includes(sq) || (c.username || '').toLowerCase().includes(sq)
+                );
+
+                const monthTotals = new Array(12).fill(0);
+                let grandPaidYr = 0;
+                let grandDueYr = 0;
+                let grandAllTime = 0;
+
+                const sheetShortNames = [
+                    'Moharram', 'Safar', 'Rabi I', 'Rabi II',
+                    'Jumada I', 'Jumada II', 'Rajab', 'Shaban',
+                    'Ramadan', 'Shawwal', 'Zilqad', 'Zilhaj'
+                ];
+
+                const rowsHtml = sheetContributors.map((c, idx) => {
+                    const unitAmt = Number(c.monthlyAmount || state.settings.defaultAmount || 500);
+                    let paidMo = 0, dueMo = 0, paidYrAmt = 0;
+
+                    const monthTds = HIJRI_MONTHS.map((mName, m) => {
+                        const st = getMonthPaymentStatus(c.id, yr, m);
+                        if (st.status === 'approved') {
+                            const msLen = Math.max(1, Array.isArray(st.payment?.months) ? st.payment.months.length : 1);
+                            const perMo = Math.round((Number(st.payment?.amount) || unitAmt) / msLen);
+                            monthTotals[m] += perMo;
+                            paidMo++;
+                            paidYrAmt += perMo;
+                            return `<td class="border border-slate-200 px-2 py-2 text-center bg-emerald-50/80">
+                                <button type="button" onclick="openAdminPaymentConfirmedModal('${st.payment.id}')" class="text-[11px] font-extrabold text-emerald-800 hover:underline" title="Paid — tap for Receipt">
+                                    ${formatCurrency(perMo)}
+                                </button>
+                            </td>`;
+                        } else if (st.status === 'pending') {
+                            return `<td class="border border-slate-200 px-2 py-2 text-center bg-amber-50">
+                                <button type="button" onclick="approvePayment('${st.payment.id}')" class="text-[10px] font-extrabold text-amber-800 hover:underline" title="Pending — tap to Approve">
+                                    Pending
+                                </button>
+                            </td>`;
+                        } else if (m <= maxMonthIdx) {
+                            dueMo++;
+                            return `<td class="border border-slate-200 px-2 py-2 text-center bg-rose-50/70">
+                                <button type="button" onclick="openAdminRecordPaymentModal('${c.id}', ${m})" class="text-[10px] font-bold text-rose-600 hover:underline" title="Unpaid — tap to Record Pay">
+                                    Due
+                                </button>
+                            </td>`;
+                        } else {
+                            return `<td class="border border-slate-200 px-2 py-2 text-center text-slate-300 text-[11px]">
+                                <button type="button" onclick="openAdminRecordPaymentModal('${c.id}', ${m})" class="hover:text-emerald-700" title="Advance Pay">—</button>
+                            </td>`;
+                        }
+                    }).join('');
+
+                    const dueAmt = dueMo * unitAmt;
+                    const allTimeAmt = state.payments
+                        .filter(p => p.contributorId === c.id && p.status === 'approved')
+                        .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+
+                    grandPaidYr += paidYrAmt;
+                    grandDueYr += dueAmt;
+                    grandAllTime += allTimeAmt;
+
+                    return `
+                        <tr class="hover:bg-slate-50/80 transition">
+                            <td class="border border-slate-200 px-2 py-2 text-center text-[11px] font-semibold text-slate-500 bg-white">${idx + 1}</td>
+                            <td class="border border-slate-200 px-3 py-2 font-bold text-slate-900 text-xs whitespace-nowrap sticky left-0 bg-white z-10 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.08)]">
+                                <div>${escapeHtml(c.name)}</div>
+                                <div class="text-[10px] font-normal text-slate-400">${formatCurrency(unitAmt)}/mo</div>
+                            </td>
+                            ${monthTds}
+                            <td class="border border-slate-200 px-2.5 py-2 text-center text-xs font-extrabold text-emerald-800 bg-emerald-50/40 whitespace-nowrap">${paidMo}/12</td>
+                            <td class="border border-slate-200 px-2.5 py-2 text-right text-xs font-extrabold text-emerald-900 bg-emerald-50/40 whitespace-nowrap">${formatCurrency(paidYrAmt)}</td>
+                            <td class="border border-slate-200 px-2.5 py-2 text-center text-xs font-extrabold ${dueMo ? 'text-rose-700 bg-rose-50/60' : 'text-slate-400'} whitespace-nowrap">${dueMo}</td>
+                            <td class="border border-slate-200 px-2.5 py-2 text-right text-xs font-extrabold ${dueAmt ? 'text-rose-700 bg-rose-50/60' : 'text-slate-400'} whitespace-nowrap">${formatCurrency(dueAmt)}</td>
+                            <td class="border border-slate-200 px-2.5 py-2 text-right text-xs font-extrabold text-slate-900 bg-slate-50 whitespace-nowrap">${formatCurrency(allTimeAmt)}</td>
+                        </tr>
+                    `;
+                }).join('');
+
+                bodyContent = `
+                    <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                            <div>
+                                <h2 class="text-base font-extrabold text-slate-900"><i class="fa-solid fa-file-excel text-emerald-700 mr-1.5"></i>Payment Excel Sheet (${yr} AH)</h2>
+                                <p class="text-xs text-slate-500">Every contributor's monthly payment record in one spreadsheet. Tap any cell to record pay, approve, or open receipt.</p>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2 no-print">
+                                <div class="flex items-center gap-1 bg-slate-100 rounded-xl p-1">
+                                    <button onclick="changeHijriYear(-1)" class="w-7 h-7 rounded-lg hover:bg-white text-slate-700"><i class="fa-solid fa-chevron-left text-xs"></i></button>
+                                    <span class="px-2 text-xs font-extrabold text-emerald-900">${yr} AH</span>
+                                    <button onclick="changeHijriYear(1)" class="w-7 h-7 rounded-lg hover:bg-white text-slate-700"><i class="fa-solid fa-chevron-right text-xs"></i></button>
+                                </div>
+                                <button onclick="exportExcelWorkbook()" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs">
+                                    <i class="fa-solid fa-file-excel mr-1.5"></i> Download Excel (.xlsx)
+                                </button>
+                                <button onclick="window.print()" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold">
+                                    <i class="fa-solid fa-print mr-1"></i> Print
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="relative mb-3 no-print">
+                            <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
+                            <input id="sheet-search-input" type="text" value="${escapeHtml(state.sheetSearch || '')}" oninput="state.sheetSearch=this.value; renderPreservingFocus();"
+                                placeholder="Filter person by name in Excel sheet..."
+                                class="w-full sm:max-w-sm pl-9 pr-4 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-xs outline-none focus:ring-2 focus:ring-emerald-500" />
+                        </div>
+
+                        ${sheetContributors.length ? `
+                            <div class="overflow-x-auto border border-slate-200 rounded-xl">
+                                <table class="w-full border-collapse text-left min-w-[1150px]">
+                                    <thead>
+                                        <tr class="bg-emerald-900 text-white text-[11px] uppercase tracking-wider">
+                                            <th class="border border-emerald-800 px-2 py-2.5 text-center">#</th>
+                                            <th class="border border-emerald-800 px-3 py-2.5 sticky left-0 bg-emerald-900 z-20">Contributor</th>
+                                            ${sheetShortNames.map((m, i) => `<th class="border border-emerald-800 px-2 py-2.5 text-center whitespace-nowrap" title="${HIJRI_MONTHS[i]}">${i + 1}. ${m}</th>`).join('')}
+                                            <th class="border border-emerald-800 px-2.5 py-2.5 text-center whitespace-nowrap bg-emerald-950">Paid Mo</th>
+                                            <th class="border border-emerald-800 px-2.5 py-2.5 text-right whitespace-nowrap bg-emerald-950">Total Paid</th>
+                                            <th class="border border-emerald-800 px-2.5 py-2.5 text-center whitespace-nowrap bg-rose-900">Due Mo</th>
+                                            <th class="border border-emerald-800 px-2.5 py-2.5 text-right whitespace-nowrap bg-rose-900">Total Due</th>
+                                            <th class="border border-emerald-800 px-2.5 py-2.5 text-right whitespace-nowrap bg-slate-900">All-Time</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        ${rowsHtml}
+                                    </tbody>
+                                    <tfoot>
+                                        <tr class="bg-slate-900 text-white font-extrabold text-xs">
+                                            <td class="border border-slate-700 px-2 py-2.5 text-center">Σ</td>
+                                            <td class="border border-slate-700 px-3 py-2.5 sticky left-0 bg-slate-900 z-10 whitespace-nowrap">GRAND TOTAL</td>
+                                            ${monthTotals.map(t => `<td class="border border-slate-700 px-2 py-2.5 text-center whitespace-nowrap">${t ? formatCurrency(t) : '—'}</td>`).join('')}
+                                            <td class="border border-slate-700 px-2.5 py-2.5 text-center">—</td>
+                                            <td class="border border-slate-700 px-2.5 py-2.5 text-right text-emerald-300 whitespace-nowrap">${formatCurrency(grandPaidYr)}</td>
+                                            <td class="border border-slate-700 px-2.5 py-2.5 text-center">—</td>
+                                            <td class="border border-slate-700 px-2.5 py-2.5 text-right text-rose-300 whitespace-nowrap">${formatCurrency(grandDueYr)}</td>
+                                            <td class="border border-slate-700 px-2.5 py-2.5 text-right text-amber-300 whitespace-nowrap">${formatCurrency(grandAllTime)}</td>
+                                        </tr>
+                                    </tfoot>
+                                </table>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-4 mt-3 text-[11px] text-slate-500">
+                                <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-emerald-100 border border-emerald-300 inline-block"></span> Paid (tap for Receipt)</span>
+                                <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-amber-100 border border-amber-300 inline-block"></span> Pending (tap to Approve)</span>
+                                <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-rose-100 border border-rose-300 inline-block"></span> Due (tap to Record Pay)</span>
+                            </div>
+                        ` : `<p class="text-sm text-slate-500 py-8 text-center">No contributors found to display in the Excel sheet.</p>`}
+                    </div>
+                `;
             } else if (state.adminTab === 'history') {
                 bodyContent = `
                     <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
@@ -4165,8 +4595,29 @@
                                 <label class="block text-xs font-semibold text-slate-700 mb-1">Message</label>
                                 <textarea id="alert-msg" rows="4" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-emerald-500">${escapeHtml(defaultBroadcast.message)}</textarea>
                             </div>
+                            <div class="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 space-y-2">
+                                <div class="text-[11px] font-extrabold text-emerald-900 uppercase tracking-wide">Automatic Delivery Channels</div>
+                                <label class="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                                    <span class="flex items-center gap-2">
+                                        <input id="alert-send-email" type="checkbox" checked class="w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600" />
+                                        <span><i class="fa-solid fa-envelope text-blue-600 mr-1"></i> Auto-send Alert via Email (EmailJS)</span>
+                                    </span>
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${(state.settings.emailjsServiceId && state.settings.emailjsTemplateId && state.settings.emailjsPublicKey) ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+                                        ${(state.settings.emailjsServiceId && state.settings.emailjsTemplateId && state.settings.emailjsPublicKey) ? 'Connected' : 'Setup in Settings'}
+                                    </span>
+                                </label>
+                                <label class="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                                    <span class="flex items-center gap-2">
+                                        <input id="alert-send-wa" type="checkbox" ${state.settings.autoWaEnabled ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600" />
+                                        <span><i class="fa-brands fa-whatsapp text-emerald-600 mr-1"></i> Auto-send Alert via WhatsApp (Background API)</span>
+                                    </span>
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${(state.settings.autoWaEnabled && (state.settings.waWebhookUrl || state.settings.waMetaPhoneId)) ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}">
+                                        ${(state.settings.autoWaEnabled && (state.settings.waWebhookUrl || state.settings.waMetaPhoneId)) ? 'Connected' : 'Setup in Settings'}
+                                    </span>
+                                </label>
+                            </div>
                             <button type="submit" class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm">
-                                <i class="fa-solid fa-bullhorn mr-1.5"></i> Send Broadcast to Everyone
+                                <i class="fa-solid fa-bullhorn mr-1.5"></i> Send Alert (App + Auto Email / WhatsApp)
                             </button>
                         </form>
                     </div>
@@ -4291,7 +4742,7 @@
                                         </button>
                                     </div>
                                     <p class="text-[11px] text-slate-500 leading-relaxed">
-                                        Create a free account at <strong>emailjs.com</strong>, connect Gmail, and create 1 template with <strong>To Email:</strong> <code>{{to_email}}</code>, <strong>Subject:</strong> <code>{{subject}}</code>, and <strong>Content:</strong> <code>{{message}}</code> + <code>{{{receipt_img_html}}}</code> (to embed the Official Receipt PNG automatically). Paste your 3 keys below:
+                                        Create a free account at <strong>emailjs.com</strong>, connect Gmail, and create 1 template:<br/>• <strong>To Email:</strong> <code>{{to_email}}</code> • <strong>Subject:</strong> <code>{{subject}}</code> • <strong>Content:</strong> <code>{{message}}</code> and <code>{{{receipt_img_html}}}</code> (renders styled Official Receipt in Gmail).<br/>• <strong>To attach the PNG file in EmailJS:</strong> Open your EmailJS template → <strong>Attachments</strong> tab → click <strong>Add Attachment → Variable Attachment</strong> → set Parameter Name to <code>receipt_png</code> and File Name to <code>Ashara_Niyaaz_Receipt.png</code>.
                                     </p>
                                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                                         <input id="set-ejs-service" type="text" value="${escapeHtml(state.settings.emailjsServiceId)}" placeholder="EmailJS Service ID" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs" />
@@ -4378,6 +4829,7 @@
                                 ['overview', 'fa-chart-pie', 'Overview'],
                                 ['approvals', 'fa-check-double', `Approvals${pendingAll.length ? ` (${pendingAll.length})` : ''}`],
                                 ['contributors', 'fa-users', 'Contributors'],
+                                ['sheet', 'fa-table', 'Excel Sheet'],
                                 ['history', 'fa-receipt', 'History'],
                                 ['calendar', 'fa-calendar-days', 'Calendar'],
                                 ['alerts', 'fa-bullhorn', 'Alerts'],
@@ -4474,6 +4926,7 @@
             handleSaveSettings,
             testAdminEmailJS,
             testBackgroundWhatsApp,
+            exportExcelWorkbook,
             exportYearCSV,
             openUnpaidDueModal,
             sendDueSummaryAlert,

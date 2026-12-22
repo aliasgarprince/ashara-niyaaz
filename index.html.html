@@ -298,7 +298,11 @@
             waProvider: 'webhook',
             waWebhookUrl: '',
             waMetaPhoneId: '',
-            waMetaToken: ''
+            waMetaToken: '',
+            autoMonthStartAlert: true,
+            autoEvery10DaysReminder: true,
+            lastMonthStartAlertKey: '',
+            last10DayReminderTs: 0
         };
 
         const DEFAULT_BROADCAST_PRESETS = [
@@ -369,6 +373,7 @@
             notifiedPaymentBarIds: new Set(),
             initialSyncDone: false,
             initialNotifSyncDone: false,
+            autoScheduleChecked: false,
             deferredInstallPrompt: null,
             appIconUrl: '',
             isStandaloneApp: window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true
@@ -682,6 +687,7 @@
                             if (p.status === 'pending') state.seenPendingIds.add(p.id);
                         });
                         state.initialSyncDone = true;
+                        setTimeout(() => runAutomatedSchedules(), 1200);
                     } else {
                         list.forEach(p => {
                             if (p.status === 'approved' && !state.seenApprovedIds.has(p.id)) {
@@ -1322,6 +1328,7 @@
                     saveSession({ role: 'admin', userId: 'admin' });
                     showToast('Welcome back, Admin!', 'success');
                     render();
+                    setTimeout(() => runAutomatedSchedules(), 800);
                 } else {
                     showToast('Invalid Admin username or password.', 'error');
                 }
@@ -1438,6 +1445,249 @@
             state.selectedHijriYear = Math.max(1445, state.selectedHijriYear + delta);
             state.selectedMonths = [];
             render();
+        }
+
+        function getUnpaidDueSummary(hijriYear = state.selectedHijriYear) {
+            const yr = Number(hijriYear);
+            let maxMonthIdx = 11;
+            if (yr === todayHijri.year) maxMonthIdx = todayHijri.month;
+            else if (yr > todayHijri.year) maxMonthIdx = -1;
+
+            const items = [];
+            let totalDueAmount = 0;
+
+            if (maxMonthIdx >= 0) {
+                state.contributors.forEach(c => {
+                    const unpaidMonths = [];
+                    for (let m = 0; m <= maxMonthIdx; m++) {
+                        if (getMonthPaymentStatus(c.id, yr, m).status === 'unpaid') {
+                            unpaidMonths.push(m);
+                        }
+                    }
+                    if (unpaidMonths.length > 0) {
+                        const unitAmt = Number(c.monthlyAmount || state.settings.defaultAmount || 500);
+                        const dueAmount = unpaidMonths.length * unitAmt;
+                        totalDueAmount += dueAmount;
+                        items.push({
+                            contributor: c,
+                            unpaidMonths,
+                            unpaidCount: unpaidMonths.length,
+                            unitAmt,
+                            dueAmount
+                        });
+                    }
+                });
+            }
+
+            items.sort((a, b) => b.unpaidCount - a.unpaidCount || b.dueAmount - a.dueAmount);
+            return { items, totalDueAmount, maxMonthIdx, hijriYear: yr };
+        }
+
+        function openUnpaidDueModal(hijriYear = state.selectedHijriYear) {
+            const summary = getUnpaidDueSummary(hijriYear);
+            const monthScopeText = summary.maxMonthIdx >= 0
+                ? `Moharram – ${HIJRI_MONTHS[summary.maxMonthIdx]} ${summary.hijriYear} AH`
+                : `Future Hijri Year ${summary.hijriYear} AH`;
+
+            openModal(`
+                <div class="p-5 sm:p-6">
+                    <div class="flex items-center justify-between mb-3">
+                        <div>
+                            <h3 class="text-base font-extrabold text-slate-900">Unpaid / Due Money Details</h3>
+                            <p class="text-xs text-slate-500">${escapeHtml(monthScopeText)}</p>
+                        </div>
+                        <button onclick="closeModal()" class="text-slate-400 hover:text-slate-600 p-1"><i class="fa-solid fa-xmark text-lg"></i></button>
+                    </div>
+
+                    <div class="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 mb-4 flex items-center justify-between">
+                        <div>
+                            <div class="text-[11px] font-semibold uppercase text-rose-700">Total Unpaid Amount</div>
+                            <div class="text-2xl font-extrabold text-rose-800">${formatCurrency(summary.totalDueAmount)}</div>
+                        </div>
+                        <div class="text-right">
+                            <div class="text-xs font-bold text-rose-800">${summary.items.length} Contributor(s)</div>
+                            <div class="text-[11px] text-rose-600">with due balance</div>
+                        </div>
+                    </div>
+
+                    ${summary.items.length ? `
+                        <div class="space-y-2.5 max-h-[55vh] overflow-y-auto pr-1 mb-4">
+                            ${summary.items.map(item => {
+                                const c = item.contributor;
+                                const mNames = item.unpaidMonths.map(m => HIJRI_MONTHS[m]).join(', ');
+                                return `
+                                    <div class="p-3 rounded-xl border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                                        <div class="min-w-0">
+                                            <div class="flex flex-wrap items-center gap-2">
+                                                <span class="text-sm font-extrabold text-slate-900">${escapeHtml(c.name)}</span>
+                                                <span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-extrabold">${item.unpaidCount} month${item.unpaidCount > 1 ? 's' : ''} unpaid</span>
+                                            </div>
+                                            <div class="text-xs font-bold text-rose-700 mt-0.5">Due: ${formatCurrency(item.dueAmount)} <span class="text-[11px] font-normal text-slate-500">(${formatCurrency(item.unitAmt)}/mo)</span></div>
+                                            <div class="text-[11px] text-slate-500 mt-0.5 leading-snug">Months: ${escapeHtml(mNames)}</div>
+                                        </div>
+                                        <div class="flex items-center gap-1.5 shrink-0">
+                                            <button onclick="sendDueSummaryAlert('${c.id}', ${summary.hijriYear})" class="px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold">
+                                                <i class="fa-solid fa-bell mr-1"></i> Remind
+                                            </button>
+                                            <button onclick="openAdminRecordPaymentModal('${c.id}', ${item.unpaidMonths[0]})" class="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold">
+                                                Pay
+                                            </button>
+                                        </div>
+                                    </div>
+                                `;
+                            }).join('')}
+                        </div>
+                        <button onclick="sendAllDueSummaryAlerts(${summary.hijriYear})" class="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm">
+                            <i class="fa-solid fa-bell mr-1.5"></i> Send Reminder to All ${summary.items.length} Unpaid Contributor(s)
+                        </button>
+                    ` : `
+                        <div class="py-8 text-center">
+                            <i class="fa-solid fa-circle-check text-3xl text-emerald-600 mb-2"></i>
+                            <p class="text-sm font-bold text-emerald-800">All contributors are paid up!</p>
+                            <p class="text-xs text-slate-500 mt-0.5">No unpaid dues for ${escapeHtml(monthScopeText)}.</p>
+                        </div>
+                    `}
+                </div>
+            `, 'max-w-xl');
+        }
+
+        async function sendDueSummaryAlert(contributorId, hijriYear = state.selectedHijriYear) {
+            const summary = getUnpaidDueSummary(hijriYear);
+            const item = summary.items.find(x => x.contributor.id === contributorId);
+            if (!item) return;
+            const c = item.contributor;
+            const mNames = item.unpaidMonths.map(m => HIJRI_MONTHS[m]).join(', ');
+            const title = `Ashara Niyaaz Due Reminder — ${item.unpaidCount} Month${item.unpaidCount > 1 ? 's' : ''} Unpaid`;
+            const message = `Assalamu Alaikum ${c.name},\n\nThis is a friendly reminder that your Ashara Niyaaz contribution is due for ${item.unpaidCount} month(s): ${mNames} (${hijriYear} AH).\n• Total Due Amount: ${formatCurrency(item.dueAmount)}\n\nPlease submit your payment via GPay, UPI, or QR code in your contributor portal.\n\nJazakAllah Khair!`;
+
+            const notif = {
+                id: uid('notif'),
+                targetId: c.id,
+                title,
+                message,
+                type: 'announcement',
+                read: false,
+                createdAt: Date.now()
+            };
+            state.notifications.unshift(notif);
+            state.seenNotificationIds.add(notif.id);
+            await saveDocCloud('notifications', notif.id, notif);
+
+            if (state.settings.autoWaEnabled && c.phone) {
+                await sendBackgroundWhatsApp({ phone: c.phone, name: c.name, message });
+            }
+            if (state.settings.autoEmailContributor !== false && c.email && state.settings.emailjsServiceId) {
+                await sendEmailJS({ toEmail: c.email, toName: c.name, subject: title, message });
+            }
+            showToast(`Due reminder sent to ${c.name}!`, 'success');
+        }
+
+        async function sendAllDueSummaryAlerts(hijriYear = state.selectedHijriYear) {
+            const summary = getUnpaidDueSummary(hijriYear);
+            if (!summary.items.length) {
+                showToast('No unpaid contributors to remind.', 'info');
+                return;
+            }
+            for (const item of summary.items) {
+                await sendDueSummaryAlert(item.contributor.id, hijriYear);
+            }
+            closeModal();
+            showToast(`Reminders sent to all ${summary.items.length} unpaid contributor(s)!`, 'success');
+        }
+
+        async function runAutomatedSchedules(forceManualCheck = false) {
+            if (state.session?.role !== 'admin') return;
+            if (!forceManualCheck && state.autoScheduleChecked) return;
+            if (!state.contributors.length) return;
+            state.autoScheduleChecked = true;
+
+            const now = Date.now();
+            const currentMonthKey = `${todayHijri.year}-${todayHijri.month}`;
+            const monthName = HIJRI_MONTHS[todayHijri.month];
+            const monthAr = HIJRI_MONTHS_AR[todayHijri.month];
+            const yrKanz = toKanzDigits(todayHijri.year);
+            let settingsUpdated = false;
+            let actionsTaken = [];
+
+            // 1. Automatic Start-of-Every-Month Alert
+            if (state.settings.autoMonthStartAlert !== false && state.settings.lastMonthStartAlertKey !== currentMonthKey) {
+                const title = `New Hijri Month — ${monthName} ${todayHijri.year} AH Contribution Open`;
+                const message = `Assalamu Alaikum everyone,\n\nA new Hijri month (${monthName} ${todayHijri.year} AH / ${monthAr} ${yrKanz} هـ) has started. Please submit your monthly Ashara Niyaaz contribution between the 1st and 5th via GPay, UPI, or QR code in your contributor portal.\n\nJazakAllah Khair!`;
+                const notif = {
+                    id: uid('notif'),
+                    targetId: 'all',
+                    title,
+                    message,
+                    type: 'announcement',
+                    read: false,
+                    createdAt: now
+                };
+                state.notifications.unshift(notif);
+                state.seenNotificationIds.add(notif.id);
+                await saveDocCloud('notifications', notif.id, notif);
+
+                if (state.settings.autoWaEnabled) {
+                    for (const c of state.contributors) {
+                        if (c.phone) await sendBackgroundWhatsApp({ phone: c.phone, name: c.name, message });
+                    }
+                }
+                state.settings.lastMonthStartAlertKey = currentMonthKey;
+                settingsUpdated = true;
+                actionsTaken.push(`Start-of-month alert sent for ${monthName}`);
+            }
+
+            // 2. Automatic Every-10-Days Unpaid Reminder
+            const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
+            const last10Ts = Number(state.settings.last10DayReminderTs) || 0;
+            if (state.settings.autoEvery10DaysReminder !== false && (now - last10Ts >= TEN_DAYS_MS)) {
+                const summary = getUnpaidDueSummary(todayHijri.year);
+                if (summary.items.length > 0) {
+                    for (const item of summary.items) {
+                        const c = item.contributor;
+                        const mNames = item.unpaidMonths.map(m => HIJRI_MONTHS[m]).join(', ');
+                        const title = `10-Day Niyaaz Reminder — ${item.unpaidCount} Month${item.unpaidCount > 1 ? 's' : ''} Unpaid`;
+                        const message = `Assalamu Alaikum ${c.name},\n\nThis is an automatic 10-day reminder that your Ashara Niyaaz contribution is still unpaid for ${item.unpaidCount} month(s): ${mNames} (${todayHijri.year} AH).\n• Total Due Amount: ${formatCurrency(item.dueAmount)}\n\nPlease pay at your earliest convenience via your contributor portal.\n\nJazakAllah Khair!`;
+                        const notif = {
+                            id: uid('notif'),
+                            targetId: c.id,
+                            title,
+                            message,
+                            type: 'announcement',
+                            read: false,
+                            createdAt: Date.now()
+                        };
+                        state.notifications.unshift(notif);
+                        state.seenNotificationIds.add(notif.id);
+                        await saveDocCloud('notifications', notif.id, notif);
+
+                        if (state.settings.autoWaEnabled && c.phone) {
+                            await sendBackgroundWhatsApp({ phone: c.phone, name: c.name, message });
+                        }
+                        if (state.settings.autoEmailContributor !== false && c.email && state.settings.emailjsServiceId) {
+                            await sendEmailJS({ toEmail: c.email, toName: c.name, subject: title, message });
+                        }
+                    }
+                    state.settings.last10DayReminderTs = now;
+                    settingsUpdated = true;
+                    actionsTaken.push(`10-day unpaid reminder sent to ${summary.items.length} contributor(s)`);
+                } else {
+                    state.settings.last10DayReminderTs = now;
+                    settingsUpdated = true;
+                }
+            }
+
+            if (settingsUpdated) {
+                await saveDocCloud('config', 'admin', {
+                    lastMonthStartAlertKey: state.settings.lastMonthStartAlertKey,
+                    last10DayReminderTs: state.settings.last10DayReminderTs
+                });
+            }
+            if (actionsTaken.length) {
+                showToast(`Auto-Alerts: ${actionsTaken.join(' & ')}!`, 'success');
+                render();
+            } else if (forceManualCheck) {
+                showToast('Auto-alerts are already up to date for this month & 10-day cycle.', 'info');
+            }
         }
 
         function exportYearCSV() {
@@ -2537,6 +2787,8 @@
                 autoSendChannel: document.getElementById('set-channel').value,
                 autoEmailContributor: document.getElementById('set-auto-email-contrib')?.checked ?? true,
                 autoEmailAdmin: document.getElementById('set-auto-email-admin')?.checked ?? true,
+                autoMonthStartAlert: document.getElementById('set-auto-month-start')?.checked ?? true,
+                autoEvery10DaysReminder: document.getElementById('set-auto-10day')?.checked ?? true,
                 autoMessageTemplate: document.getElementById('set-template').value.trim() || DEFAULT_SETTINGS.autoMessageTemplate,
                 emailjsServiceId: document.getElementById('set-ejs-service').value.trim(),
                 emailjsTemplateId: document.getElementById('set-ejs-template').value.trim(),
@@ -3134,11 +3386,23 @@
                         </div>
                     </div>
 
-                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+                    ${(() => {
+                        const dueSummary = getUnpaidDueSummary(yr);
+                        return `
+                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
                         <div class="bg-white rounded-2xl border border-slate-200 p-4">
                             <div class="text-[11px] font-semibold text-slate-500">Collected (${yr} AH)</div>
                             <div class="text-xl sm:text-2xl font-extrabold text-emerald-800 mt-1">${formatCurrency(totalCollected)}</div>
                         </div>
+                        <button type="button" onclick="openUnpaidDueModal(${yr})" class="text-left bg-rose-50 hover:bg-rose-100/90 rounded-2xl border-2 border-rose-300 p-4 transition cursor-pointer shadow-xs group">
+                            <div class="text-[11px] font-bold text-rose-700 flex items-center justify-between gap-1">
+                                <span>Unpaid Amount</span>
+                                <i class="fa-solid fa-arrow-up-right-from-square text-[10px] opacity-70 group-hover:translate-x-0.5 transition"></i>
+                            </div>
+                            <div class="text-xl sm:text-2xl font-extrabold text-rose-800 mt-1">${formatCurrency(dueSummary.totalDueAmount)}</div>
+                            <div class="text-[10px] font-semibold text-rose-600 mt-0.5">${dueSummary.items.length} member(s) • Tap to view</div>
+                        </button>`;
+                    })()}
                         <div class="bg-emerald-50/70 rounded-2xl border border-emerald-200 p-4">
                             <div class="text-[11px] font-semibold text-emerald-800">Logged This Month</div>
                             <div class="text-xl sm:text-2xl font-extrabold text-emerald-900 mt-1">${loggedThisMonth.length} <span class="text-xs font-bold text-emerald-700">/ ${state.contributors.length}</span></div>
@@ -3553,6 +3817,20 @@
                                         <input id="set-auto-email-admin" type="checkbox" ${state.settings.autoEmailAdmin !== false ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600" />
                                         <span>Automatically email Admin whenever a Contributor submits a payment</span>
                                     </label>
+                                    <label class="flex items-center gap-2.5 text-xs font-semibold text-slate-800 cursor-pointer">
+                                        <input id="set-auto-month-start" type="checkbox" ${state.settings.autoMonthStartAlert !== false ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600" />
+                                        <span>Automatically send Start-of-Month alert at the beginning of every Hijri month</span>
+                                    </label>
+                                    <label class="flex items-center gap-2.5 text-xs font-semibold text-slate-800 cursor-pointer">
+                                        <input id="set-auto-10day" type="checkbox" ${state.settings.autoEvery10DaysReminder !== false ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600" />
+                                        <span>Automatically send Unpaid Reminder every 10 days to contributors with due money</span>
+                                    </label>
+                                    <div class="pt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                                        <span>Last 10-day reminder: <strong>${state.settings.last10DayReminderTs ? formatGregDate(state.settings.last10DayReminderTs) : 'Not sent yet'}</strong></span>
+                                        <button type="button" onclick="runAutomatedSchedules(true)" class="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold">
+                                            Run Auto-Alert Check Now
+                                        </button>
+                                    </div>
                                 </div>
                                 <div>
                                     <label class="block text-xs font-semibold text-slate-700 mb-1">Confirmation Message Template</label>
@@ -3746,6 +4024,10 @@
             testAdminEmailJS,
             testBackgroundWhatsApp,
             exportYearCSV,
+            openUnpaidDueModal,
+            sendDueSummaryAlert,
+            sendAllDueSummaryAlerts,
+            runAutomatedSchedules,
             setCalendarMode,
             shiftHijriCalendarMonth,
             setHijriCalendarMonthYear,

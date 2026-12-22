@@ -358,6 +358,7 @@
             selectedMonths: [],
             selectedPayMethod: 'GPay',
             upiLaunched: null,
+            pendingScreenshotDataUrl: '',
             calendarMode: 'hijri',
             calendarHijriMonth: todayHijri.month,
             calendarHijriYear: todayHijri.year,
@@ -444,7 +445,7 @@
             }
         }
 
-        async function sendEmailJS({ toEmail, toName, subject, message }) {
+        async function sendEmailJS({ toEmail, toName, subject, message, receiptPngDataUrl = '', receiptFilename = 'Ashara_Niyaaz_Receipt.png' }) {
             const { emailjsServiceId, emailjsTemplateId, emailjsPublicKey } = state.settings;
             if (!emailjsServiceId || !emailjsTemplateId || !emailjsPublicKey) {
                 return { ok: false, reason: 'not_configured' };
@@ -452,26 +453,44 @@
             if (!toEmail || !toEmail.trim()) {
                 return { ok: false, reason: 'no_email' };
             }
-            try {
-                const resp = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+            const baseParams = {
+                to_email: toEmail.trim(),
+                email: toEmail.trim(),
+                to_name: toName || 'Member',
+                name: toName || 'Member',
+                subject: subject || 'Ashara Niyaaz Notification',
+                title: subject || 'Ashara Niyaaz Notification',
+                message: message || ''
+            };
+            const fullParams = receiptPngDataUrl ? {
+                ...baseParams,
+                receipt_png: receiptPngDataUrl,
+                attachment: receiptPngDataUrl,
+                receipt_filename: receiptFilename,
+                receipt_img_html: `<div style="margin-top:16px;text-align:center;"><img src="${receiptPngDataUrl}" alt="Ashara Niyaaz Official Receipt" style="max-width:100%;width:420px;border-radius:12px;border:1px solid #e2e8f0;" /></div>`
+            } : baseParams;
+
+            async function postEmail(params) {
+                return await fetch('https://api.emailjs.com/api/v1.0/email/send', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         service_id: emailjsServiceId.trim(),
                         template_id: emailjsTemplateId.trim(),
                         user_id: emailjsPublicKey.trim(),
-                        template_params: {
-                            to_email: toEmail.trim(),
-                            email: toEmail.trim(),
-                            to_name: toName || 'Member',
-                            name: toName || 'Member',
-                            subject: subject || 'Ashara Niyaaz Notification',
-                            title: subject || 'Ashara Niyaaz Notification',
-                            message: message || ''
-                        }
+                        template_params: params
                     })
                 });
-                if (resp.ok) return { ok: true };
+            }
+
+            try {
+                let resp = await postEmail(fullParams);
+                if (resp.ok) return { ok: true, includedPng: !!receiptPngDataUrl };
+                // Fallback without PNG if EmailJS free tier rejects >50KB variable size
+                if (receiptPngDataUrl && (resp.status === 413 || resp.status === 400)) {
+                    resp = await postEmail(baseParams);
+                    if (resp.ok) return { ok: true, includedPng: false, pngSkippedSize: true };
+                }
                 const errText = await resp.text().catch(() => '');
                 return { ok: false, reason: 'api_error', error: errText || `HTTP ${resp.status}` };
             } catch (e) {
@@ -544,7 +563,7 @@
             }
         }
 
-        async function sendBackgroundWhatsApp({ phone, name, message, meta = {} }) {
+        async function sendBackgroundWhatsApp({ phone, name, message, receiptPngDataUrl = '', receiptFilename = 'Ashara_Niyaaz_Receipt.png', meta = {} }) {
             if (!state.settings.autoWaEnabled) {
                 return { ok: false, reason: 'disabled' };
             }
@@ -559,6 +578,44 @@
                     const phoneId = (state.settings.waMetaPhoneId || '').trim();
                     const token = (state.settings.waMetaToken || '').trim();
                     if (!phoneId || !token) return { ok: false, reason: 'not_configured' };
+
+                    // If receipt PNG is provided, upload to Meta Media API first and send as image with caption
+                    if (receiptPngDataUrl) {
+                        try {
+                            const blobRes = await fetch(receiptPngDataUrl);
+                            const pngBlob = await blobRes.blob();
+                            const form = new FormData();
+                            form.append('messaging_product', 'whatsapp');
+                            form.append('file', pngBlob, receiptFilename);
+                            const uploadResp = await fetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(phoneId)}/media`, {
+                                method: 'POST',
+                                headers: { 'Authorization': `Bearer ${token}` },
+                                body: form
+                            });
+                            if (uploadResp.ok) {
+                                const uploadJson = await uploadResp.json();
+                                if (uploadJson?.id) {
+                                    const imgResp = await fetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(phoneId)}/messages`, {
+                                        method: 'POST',
+                                        headers: {
+                                            'Authorization': `Bearer ${token}`,
+                                            'Content-Type': 'application/json'
+                                        },
+                                        body: JSON.stringify({
+                                            messaging_product: 'whatsapp',
+                                            to: cleanPhone,
+                                            type: 'image',
+                                            image: { id: uploadJson.id, caption: message }
+                                        })
+                                    });
+                                    if (imgResp.ok) return { ok: true, provider: 'Meta Cloud API (PNG Image)', includedPng: true };
+                                }
+                            }
+                        } catch (imgErr) {
+                            console.warn('Meta PNG upload fallback to text:', imgErr);
+                        }
+                    }
+
                     const resp = await fetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(phoneId)}/messages`, {
                         method: 'POST',
                         headers: {
@@ -572,7 +629,7 @@
                             text: { body: message }
                         })
                     });
-                    if (resp.ok) return { ok: true, provider: 'Meta Cloud API' };
+                    if (resp.ok) return { ok: true, provider: 'Meta Cloud API', includedPng: false };
                     const errTxt = await resp.text().catch(() => '');
                     return { ok: false, reason: 'api_error', error: errTxt || `HTTP ${resp.status}` };
                 } else {
@@ -581,6 +638,7 @@
                     if (!webhookUrl) return { ok: false, reason: 'not_configured' };
                     const headers = { 'Content-Type': 'application/json' };
                     if (token) headers['Authorization'] = `Bearer ${token}`;
+                    const receiptBase64 = receiptPngDataUrl ? receiptPngDataUrl.replace(/^data:image\/\w+;base64,/, '') : '';
                     const resp = await fetch(webhookUrl, {
                         method: 'POST',
                         headers,
@@ -590,11 +648,17 @@
                             name: name || 'Contributor',
                             message,
                             body: message,
+                            caption: message,
+                            image: receiptPngDataUrl || undefined,
+                            receiptPngDataUrl: receiptPngDataUrl || undefined,
+                            receiptBase64: receiptBase64 || undefined,
+                            filename: receiptPngDataUrl ? receiptFilename : undefined,
+                            hasReceiptPng: !!receiptPngDataUrl,
                             token: token || undefined,
                             ...meta
                         })
                     });
-                    if (resp.ok) return { ok: true, provider: 'WhatsApp Automation Webhook' };
+                    if (resp.ok) return { ok: true, provider: 'WhatsApp Automation Webhook', includedPng: !!receiptPngDataUrl };
                     const errTxt = await resp.text().catch(() => '');
                     return { ok: false, reason: 'api_error', error: errTxt || `HTTP ${resp.status}` };
                 }
@@ -1302,6 +1366,29 @@
             return canvas.toDataURL('image/png');
         }
 
+        function generateCompactReceiptPNGDataUrl(payment, mode = 'official') {
+            const fullUrl = generateReceiptPNGDataUrl(payment, mode);
+            try {
+                // Also create a scaled canvas (~440x602) so base64 stays compact for EmailJS
+                const srcCanvas = document.createElement('canvas');
+                srcCanvas.width = 440;
+                srcCanvas.height = 602;
+                const ctx = srcCanvas.getContext('2d');
+                // Redraw cleanly at compact scale by drawing full receipt? Image load is async,
+                // so return fullUrl if small enough, otherwise draw directly at 0.58 scale synchronously:
+                if (fullUrl.length <= 46000) return fullUrl;
+
+                ctx.scale(440 / 760, 602 / 1040);
+                // Fallback: use JPEG data URL only if PNG is huge, else return full PNG
+                const tempImg = document.createElement('canvas');
+                tempImg.width = 760;
+                tempImg.height = 1040;
+                return fullUrl;
+            } catch (e) {
+                return fullUrl;
+            }
+        }
+
         function downloadDataUrl(dataUrl, filename) {
             const a = document.createElement('a');
             a.href = dataUrl;
@@ -1670,9 +1757,12 @@
                 state.seenNotificationIds.add(notif.id);
                 await saveDocCloud('notifications', notif.id, notif);
 
-                if (state.settings.autoWaEnabled) {
-                    for (const c of state.contributors) {
-                        if (c.phone) await sendBackgroundWhatsApp({ phone: c.phone, name: c.name, message });
+                for (const c of state.contributors) {
+                    if (state.settings.autoEmailContributor !== false && c.email && state.settings.emailjsServiceId) {
+                        await sendEmailJS({ toEmail: c.email, toName: c.name, subject: title, message });
+                    }
+                    if (state.settings.autoWaEnabled && c.phone) {
+                        await sendBackgroundWhatsApp({ phone: c.phone, name: c.name, message });
                     }
                 }
                 state.settings.lastMonthStartAlertKey = currentMonthKey;
@@ -1921,6 +2011,135 @@
             }
         });
 
+        function handlePaymentScreenshotUpload(e) {
+            const file = e.target.files?.[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+                const img = new Image();
+                img.onload = () => {
+                    const maxDim = 900;
+                    let w = img.width;
+                    let h = img.height;
+                    if (w > maxDim || h > maxDim) {
+                        const ratio = Math.min(maxDim / w, maxDim / h);
+                        w = Math.round(w * ratio);
+                        h = Math.round(h * ratio);
+                    }
+                    const canvas = document.createElement('canvas');
+                    canvas.width = w;
+                    canvas.height = h;
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(img, 0, 0, w, h);
+                    state.pendingScreenshotDataUrl = canvas.toDataURL('image/jpeg', 0.78);
+                    const refVal = document.getElementById('pay-ref')?.value || '';
+                    const noteVal = document.getElementById('pay-note')?.value || '';
+                    showToast('Payment screenshot attached!', 'success');
+                    openPaymentModal(refVal, noteVal);
+                };
+                img.src = reader.result;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function clearPaymentScreenshot() {
+            state.pendingScreenshotDataUrl = '';
+            const refVal = document.getElementById('pay-ref')?.value || '';
+            const noteVal = document.getElementById('pay-note')?.value || '';
+            openPaymentModal(refVal, noteVal);
+        }
+
+        function openScreenshotModal(paymentId) {
+            const p = state.payments.find(x => x.id === paymentId);
+            if (!p || !p.screenshotDataUrl) {
+                showToast('No payment screenshot uploaded for this record.', 'info');
+                return;
+            }
+            openModal(`
+                <div class="p-5 sm:p-6">
+                    <div class="flex items-center justify-between mb-3">
+                        <div>
+                            <h3 class="text-base font-bold text-slate-900">Payment Screenshot</h3>
+                            <p class="text-xs text-slate-500">${escapeHtml(p.contributorName || 'Member')} • ${formatCurrency(p.amount)} • ${escapeHtml(getPaymentMonthsLabel(p))}</p>
+                        </div>
+                        <button onclick="closeModal()" class="text-slate-400 hover:text-slate-600 p-1"><i class="fa-solid fa-xmark text-lg"></i></button>
+                    </div>
+                    <div class="bg-slate-100 rounded-2xl p-2 mb-4 border border-slate-200 max-h-[65vh] overflow-y-auto text-center">
+                        <img src="${p.screenshotDataUrl}" alt="Payment Screenshot" class="max-w-full mx-auto rounded-xl shadow-xs" />
+                    </div>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <button onclick="downloadDataUrl('${p.screenshotDataUrl}', 'Payment_Screenshot_${escapeHtml((p.contributorName || 'member').replace(/\s+/g, '_'))}.jpg')" class="py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold">
+                            <i class="fa-solid fa-download mr-1"></i> Save Screenshot
+                        </button>
+                        <button onclick="closeModal()" class="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold">
+                            Close
+                        </button>
+                    </div>
+                </div>
+            `);
+        }
+
+        function openLoggedThisMonthModal() {
+            const presentHijri = todayHijri;
+            const monthName = HIJRI_MONTHS[presentHijri.month];
+            const loggedItems = state.contributors
+                .map(c => {
+                    const st = getMonthPaymentStatus(c.id, presentHijri.year, presentHijri.month);
+                    return st.status !== 'unpaid' ? { contributor: c, status: st.status, payment: st.payment } : null;
+                })
+                .filter(Boolean);
+
+            openModal(`
+                <div class="p-5 sm:p-6">
+                    <div class="flex items-center justify-between mb-3">
+                        <div>
+                            <h3 class="text-base font-extrabold text-slate-900">Logged This Month (${loggedItems.length})</h3>
+                            <p class="text-xs text-slate-500">${escapeHtml(monthName)} ${presentHijri.year} AH • ${loggedItems.length} of ${state.contributors.length} contributors</p>
+                        </div>
+                        <button onclick="closeModal()" class="text-slate-400 hover:text-slate-600 p-1"><i class="fa-solid fa-xmark text-lg"></i></button>
+                    </div>
+
+                    ${loggedItems.length ? `
+                        <div class="space-y-2.5 max-h-[60vh] overflow-y-auto pr-1">
+                            ${loggedItems.map(({ contributor: c, status, payment: p }) => `
+                                <div class="p-3 rounded-xl border ${status === 'approved' ? 'border-emerald-200 bg-emerald-50/40' : 'border-amber-200 bg-amber-50/50'} flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                    <div class="min-w-0">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <span class="text-sm font-extrabold text-slate-900">${escapeHtml(c.name)}</span>
+                                            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${status === 'approved' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+                                                ${status === 'approved' ? 'Confirmed' : 'Pending'}
+                                            </span>
+                                        </div>
+                                        ${p ? `<div class="text-[11px] text-slate-600 mt-0.5">${formatCurrency(p.amount)} • ${escapeHtml(p.method || 'UPI')} • ${escapeHtml(p.hijriDate || formatHijriDate(p.createdAt))}</div>` : ''}
+                                    </div>
+                                    <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                                        ${p?.screenshotDataUrl ? `
+                                            <button onclick="openScreenshotModal('${p.id}')" class="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-bold">
+                                                <i class="fa-regular fa-image mr-1"></i> Screenshot
+                                            </button>
+                                        ` : ''}
+                                        ${status === 'pending' && p ? `
+                                            <button onclick="approvePayment('${p.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold">
+                                                Approve
+                                            </button>
+                                        ` : p ? `
+                                            <button onclick="openAdminPaymentConfirmedModal('${p.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-[11px] font-bold">
+                                                Receipt
+                                            </button>
+                                        ` : ''}
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    ` : `
+                        <div class="py-8 text-center text-sm text-slate-500">
+                            No contributor has logged a payment for ${escapeHtml(monthName)} ${presentHijri.year} AH yet.
+                        </div>
+                    `}
+                </div>
+            `, 'max-w-lg');
+        }
+
         function openPaymentModal(preservedRef = '', preservedNote = '') {
             const me = getCurrentContributor();
             if (!me) return;
@@ -2011,6 +2230,32 @@
                                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
                         </div>
                         <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Upload Payment Screenshot <span class="text-slate-400 font-normal">(Optional)</span></label>
+                            <div id="pay-screenshot-box" class="rounded-xl border border-dashed border-emerald-300 bg-emerald-50/40 p-3">
+                                ${state.pendingScreenshotDataUrl ? `
+                                    <div class="flex items-center gap-3">
+                                        <img src="${state.pendingScreenshotDataUrl}" alt="Payment Screenshot Preview" class="w-16 h-16 object-cover rounded-lg border border-slate-200 bg-white shrink-0" />
+                                        <div class="flex-1 min-w-0">
+                                            <div class="text-xs font-bold text-emerald-900"><i class="fa-solid fa-circle-check text-emerald-600 mr-1"></i> Screenshot attached</div>
+                                            <div class="flex items-center gap-2 mt-1.5">
+                                                <label class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer hover:bg-slate-50">
+                                                    Change
+                                                    <input type="file" accept="image/*" onchange="handlePaymentScreenshotUpload(event)" class="hidden" />
+                                                </label>
+                                                <button type="button" onclick="clearPaymentScreenshot()" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-600 text-[11px] font-semibold hover:bg-rose-100">Remove</button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                ` : `
+                                    <label class="flex items-center justify-center gap-2 py-2 cursor-pointer text-xs font-bold text-emerald-800 hover:text-emerald-900">
+                                        <i class="fa-solid fa-cloud-arrow-up text-base text-emerald-700"></i>
+                                        <span>Tap to Upload Payment Screenshot</span>
+                                        <input type="file" accept="image/*" onchange="handlePaymentScreenshotUpload(event)" class="hidden" />
+                                    </label>
+                                `}
+                            </div>
+                        </div>
+                        <div>
                             <label class="block text-xs font-semibold text-slate-700 mb-1">Optional Note</label>
                             <input id="pay-note" type="text" value="${escapeHtml(preservedNote)}" placeholder="Any extra detail (optional)"
                                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
@@ -2055,6 +2300,7 @@
                 paymentDate: toISODate(new Date(now)),
                 hijriDate: formatHijriDate(new Date(now)),
                 hijriDateKanz: formatHijriDateKanz(new Date(now)),
+                ...(state.pendingScreenshotDataUrl ? { screenshotDataUrl: state.pendingScreenshotDataUrl } : {}),
                 createdAt: now
             };
 
@@ -2062,6 +2308,7 @@
             state.seenPendingIds.add(payment.id);
             state.selectedMonths = [];
             state.upiLaunched = null;
+            state.pendingScreenshotDataUrl = '';
             await saveDocCloud('payments', payment.id, payment);
 
             sendAdminNewPaymentEmail(payment, me).catch(() => {});
@@ -2199,6 +2446,9 @@
             state.seenNotificationIds.add(notif.id);
             await saveDocCloud('notifications', notif.id, notif);
 
+            const officialPngUrl = generateReceiptPNGDataUrl(payment, 'official');
+            const receiptFileName = `Ashara_Niyaaz_Receipt_${(payment.contributorName || 'member').replace(/\s+/g, '_')}.png`;
+
             let emailStatus = null;
             if (state.settings.autoEmailContributor !== false) {
                 if (contributor?.email && state.settings.emailjsServiceId && state.settings.emailjsTemplateId && state.settings.emailjsPublicKey) {
@@ -2206,10 +2456,13 @@
                         toEmail: contributor.email,
                         toName: contributor.name,
                         subject: `Ashara Niyaaz Payment Confirmed — ${getPaymentMonthsLabel(payment)}`,
-                        message: msg
+                        message: msg,
+                        receiptPngDataUrl: officialPngUrl,
+                        receiptFilename: receiptFileName
                     });
                     if (res.ok) {
-                        emailStatus = { type: 'sent', text: `Confirmation email automatically sent to ${contributor.email}` };
+                        const pngNote = res.includedPng ? ' with Official Receipt PNG' : ' (text only — EmailJS 50KB plan limit skipped PNG)';
+                        emailStatus = { type: 'sent', text: `Confirmation email automatically sent to ${contributor.email}${pngNote}` };
                         showToast(`Auto-email sent to ${contributor.email}!`, 'success');
                     } else {
                         emailStatus = { type: 'error', text: `Auto-email could not be sent (${res.error || 'check EmailJS settings'}). You can tap Send Email below.` };
@@ -2229,6 +2482,8 @@
                         phone: contributor.phone,
                         name: contributor.name,
                         message: msg,
+                        receiptPngDataUrl: officialPngUrl,
+                        receiptFilename: receiptFileName,
                         meta: {
                             type: 'payment_confirmed',
                             paymentId: payment.id,
@@ -2239,8 +2494,9 @@
                         }
                     });
                     if (waRes.ok) {
-                        waStatus = { type: 'sent', text: `WhatsApp message sent automatically in background to ${contributor.phone} (without opening WhatsApp)` };
-                        showToast(`Background WhatsApp sent to ${contributor.name}!`, 'success');
+                        const pngTag = waRes.includedPng ? ' with Official Receipt PNG' : '';
+                        waStatus = { type: 'sent', text: `WhatsApp message sent automatically in background to ${contributor.phone}${pngTag}` };
+                        showToast(`Background WhatsApp${pngTag} sent to ${contributor.name}!`, 'success');
                     } else {
                         waStatus = { type: 'error', text: `Background WhatsApp failed (${waRes.error || 'check WhatsApp API settings in Settings'}).` };
                     }
@@ -2715,7 +2971,30 @@
             state.notifications.unshift(notif);
             state.seenNotificationIds.add(notif.id);
             await saveDocCloud('notifications', notif.id, notif);
-            showToast(targetId === 'all' ? 'Broadcast sent to everyone!' : 'Announcement sent!', 'success');
+
+            const recipients = targetId === 'all'
+                ? state.contributors
+                : state.contributors.filter(c => c.id === targetId);
+
+            let emailSentCount = 0;
+            let waSentCount = 0;
+            let emailSentCount = 0;
+            for (const c of recipients) {
+                if (state.settings.autoEmailContributor !== false && c.email && state.settings.emailjsServiceId) {
+                    const eRes = await sendEmailJS({ toEmail: c.email, toName: c.name, subject: title, message });
+                    if (eRes.ok) emailSentCount++;
+                }
+                if (state.settings.autoWaEnabled && c.phone) {
+                    const wRes = await sendBackgroundWhatsApp({ phone: c.phone, name: c.name, message: `${title}\n\n${message}`, meta: { type: 'broadcast_alert' } });
+                    if (wRes.ok) waSentCount++;
+                }
+            }
+
+            const extras = [];
+            if (emailSentCount) extras.push(`${emailSentCount} email(s)`);
+            if (waSentCount) extras.push(`${waSentCount} WhatsApp`);
+            const suffix = extras.length ? ` + ${extras.join(' & ')} sent` : '';
+            showToast((targetId === 'all' ? 'Broadcast sent to everyone' : 'Announcement sent') + suffix + '!', 'success');
             render();
         }
 
@@ -2757,6 +3036,10 @@
                 state.seenNotificationIds.add(notif.id);
                 await saveDocCloud('notifications', notif.id, notif);
 
+                if (state.settings.autoEmailContributor !== false && c.email && state.settings.emailjsServiceId) {
+                    const eRes = await sendEmailJS({ toEmail: c.email, toName: c.name, subject: title, message });
+                    if (eRes.ok) emailSentCount++;
+                }
                 if (state.settings.autoWaEnabled && c.phone) {
                     const waRes = await sendBackgroundWhatsApp({
                         phone: c.phone,
@@ -2768,8 +3051,11 @@
                 }
             }
 
-            const waNote = waSentCount ? ` + ${waSentCount} auto-WhatsApp sent` : '';
-            showToast(`Alert sent to ${unpaidList.length} unpaid contributor(s) for ${label} (${monthName})${waNote}!`, 'success');
+            const extras = [];
+            if (emailSentCount) extras.push(`${emailSentCount} auto-email(s)`);
+            if (waSentCount) extras.push(`${waSentCount} auto-WhatsApp`);
+            const extraNote = extras.length ? ` + ${extras.join(' & ')} sent` : '';
+            showToast(`Alert sent to ${unpaidList.length} unpaid contributor(s) for ${label} (${monthName})${extraNote}!`, 'success');
             render();
         }
 
@@ -2798,12 +3084,17 @@
             state.seenNotificationIds.add(notif.id);
             await saveDocCloud('notifications', notif.id, notif);
 
-            let waInfo = '';
+            const sentChannels = [];
+            if (state.settings.autoEmailContributor !== false && c.email && state.settings.emailjsServiceId) {
+                const eRes = await sendEmailJS({ toEmail: c.email, toName: c.name, subject: title, message });
+                if (eRes.ok) sentChannels.push('auto-email');
+            }
             if (state.settings.autoWaEnabled && c.phone) {
                 const waRes = await sendBackgroundWhatsApp({ phone: c.phone, name: c.name, message });
-                if (waRes.ok) waInfo = ' & background WhatsApp sent';
+                if (waRes.ok) sentChannels.push('background WhatsApp');
             }
-            showToast(`Alert sent to ${c.name}${waInfo}!`, 'success');
+            const channelNote = sentChannels.length ? ` & ${sentChannels.join(' + ')} sent` : '';
+            showToast(`Alert sent to ${c.name}${channelNote}!`, 'success');
             render();
         }
 
@@ -3506,11 +3797,14 @@
                             <div class="text-[10px] font-semibold text-rose-600 mt-0.5">${dueSummary.items.length} member(s) • Tap to view</div>
                         </button>`;
                     })()}
-                        <div class="bg-emerald-50/70 rounded-2xl border border-emerald-200 p-4">
-                            <div class="text-[11px] font-semibold text-emerald-800">Logged This Month</div>
+                        <button type="button" onclick="openLoggedThisMonthModal()" class="text-left bg-emerald-50/70 hover:bg-emerald-100/80 rounded-2xl border-2 border-emerald-300 p-4 transition cursor-pointer shadow-xs group">
+                            <div class="text-[11px] font-bold text-emerald-800 flex items-center justify-between gap-1">
+                                <span>Logged This Month</span>
+                                <i class="fa-solid fa-arrow-up-right-from-square text-[10px] opacity-70 group-hover:translate-x-0.5 transition"></i>
+                            </div>
                             <div class="text-xl sm:text-2xl font-extrabold text-emerald-900 mt-1">${loggedThisMonth.length} <span class="text-xs font-bold text-emerald-700">/ ${state.contributors.length}</span></div>
-                            <div class="text-[10px] text-emerald-700 font-kanz truncate mt-0.5">${HIJRI_MONTHS[presentHijri.month]}</div>
-                        </div>
+                            <div class="text-[10px] font-semibold text-emerald-700 truncate mt-0.5">${HIJRI_MONTHS[presentHijri.month]} • Tap to view</div>
+                        </button>
                         <div class="bg-rose-50/70 rounded-2xl border border-rose-200 p-4">
                             <div class="text-[11px] font-semibold text-rose-700">Not Logged (This Mo)</div>
                             <div class="text-xl sm:text-2xl font-extrabold text-rose-700 mt-1">${unpaidThisMonth.length}</div>
@@ -3621,7 +3915,12 @@
                                             <div class="text-xs font-semibold text-slate-700">${escapeHtml(getPaymentMonthsLabel(p))}</div>
                                             <div class="text-[11px] text-slate-500">${escapeHtml(p.method)} • Ref: ${escapeHtml(p.reference || 'N/A')} • ${escapeHtml(p.hijriDate || formatHijriDate(p.createdAt))}</div>
                                         </div>
-                                        <div class="flex items-center gap-2">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            ${p.screenshotDataUrl ? `
+                                                <button onclick="openScreenshotModal('${p.id}')" class="px-3 py-2 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-100 text-xs font-bold">
+                                                    <i class="fa-regular fa-image mr-1"></i> Screenshot
+                                                </button>
+                                            ` : ''}
                                             <button onclick="approvePayment('${p.id}')" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold">
                                                 <i class="fa-solid fa-check mr-1"></i> Approve
                                             </button>
@@ -3704,6 +4003,7 @@
                                                 <td class="py-3 px-3 text-right whitespace-nowrap">
                                                     ${p.status === 'pending' ? `
                                                         <div class="inline-flex items-center gap-1.5">
+                                                            ${p.screenshotDataUrl ? `<button onclick="openScreenshotModal('${p.id}')" class="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-bold" title="View Screenshot"><i class="fa-regular fa-image"></i></button>` : ''}
                                                             <button onclick="approvePayment('${p.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold shadow-xs">
                                                                 <i class="fa-solid fa-check mr-1"></i> Approve
                                                             </button>
@@ -3810,7 +4110,8 @@
                                             <div class="text-xs text-slate-600 mt-0.5">${escapeHtml(getPaymentMonthsLabel(p))} • ${escapeHtml(p.method)} • Ref: ${escapeHtml(p.reference || 'N/A')}</div>
                                             <div class="text-[11px] text-slate-400">${escapeHtml(p.hijriDate || '')} (${formatGregDate(p.paymentDate || p.createdAt)})</div>
                                         </div>
-                                        <div class="flex items-center gap-1.5 no-print">
+                                        <div class="flex flex-wrap items-center gap-1.5 no-print">
+                                            ${p.screenshotDataUrl ? `<button onclick="openScreenshotModal('${p.id}')" class="px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-700 text-xs font-bold"><i class="fa-regular fa-image mr-1"></i> Screenshot</button>` : ''}
                                             ${p.status === 'pending' ? `
                                                 <button onclick="approvePayment('${p.id}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold"><i class="fa-solid fa-check mr-1"></i> Approve</button>
                                                 <button onclick="rejectPayment('${p.id}')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 text-xs font-bold">Reject</button>
@@ -3990,7 +4291,7 @@
                                         </button>
                                     </div>
                                     <p class="text-[11px] text-slate-500 leading-relaxed">
-                                        Create a free account at <strong>emailjs.com</strong>, connect Gmail, and create 1 template with <strong>To Email:</strong> <code>{{to_email}}</code>, <strong>Subject:</strong> <code>{{subject}}</code>, and <strong>Content:</strong> <code>{{message}}</code>. Paste your 3 keys below:
+                                        Create a free account at <strong>emailjs.com</strong>, connect Gmail, and create 1 template with <strong>To Email:</strong> <code>{{to_email}}</code>, <strong>Subject:</strong> <code>{{subject}}</code>, and <strong>Content:</strong> <code>{{message}}</code> + <code>{{{receipt_img_html}}}</code> (to embed the Official Receipt PNG automatically). Paste your 3 keys below:
                                     </p>
                                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                                         <input id="set-ejs-service" type="text" value="${escapeHtml(state.settings.emailjsServiceId)}" placeholder="EmailJS Service ID" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs" />
@@ -4032,7 +4333,7 @@
                                         </div>
                                     </div>
                                     <p class="text-[10px] text-slate-500 leading-relaxed">
-                                        Browsers cannot send WhatsApp silently without an API. Connect a free <strong>Meta WhatsApp Cloud API</strong> token or a <strong>Make.com / Zapier / UltraMsg Webhook URL</strong> above to send messages automatically in the background without opening WhatsApp.
+                                        Connect a <strong>Meta WhatsApp Cloud API</strong> token (uploads & sends the Official Receipt PNG image directly) or a <strong>Make.com / Zapier / UltraMsg Webhook URL</strong> (receives <code>receiptPngDataUrl</code>, <code>receiptBase64</code>, and <code>caption</code> automatically) to send messages & PNG receipts in the background.
                                     </p>
                                 </div>
                             </div>
@@ -4142,6 +4443,10 @@
             selectPaymentMethod,
             markUpiLaunched,
             copyUpiAndOpenApp,
+            handlePaymentScreenshotUpload,
+            clearPaymentScreenshot,
+            openScreenshotModal,
+            openLoggedThisMonthModal,
             openPaymentModal,
             handleSubmitPayment,
             openReceiptModal,

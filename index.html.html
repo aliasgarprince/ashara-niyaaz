@@ -12,10 +12,11 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
     <style>
         * { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; -webkit-tap-highlight-color: transparent; }
+        .font-kanz { font-family: 'Kanz-al-Marjaan', 'Kanz al-Marjaan', 'Al-Fatemi', 'Fatemi', 'Amiri', Georgia, serif !important; }
         body { background-color: #f8fafc; color: #0f172a; min-height: 100vh; display: flex; flex-direction: column; }
         #app { flex: 1 0 auto; }
         .no-scrollbar::-webkit-scrollbar { display: none; }
@@ -73,13 +74,21 @@
         } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
         // =========================================================================
-        // 1. CONSTANTS, HIJRI CALENDAR HELPERS & BRANDING
+        // 1. CONSTANTS, BOHRA (MISRI / FATEMI) HIJRI CALENDAR HELPERS & BRANDING
         // =========================================================================
         const HIJRI_MONTHS = [
-            "Muharram", "Safar", "Rabi al-Awwal", "Rabi al-Thani",
-            "Jumada al-Awwal", "Jumada al-Thani", "Rajab", "Shaban",
-            "Ramadan", "Shawwal", "Dhu al-Qadah", "Dhu al-Hijjah"
+            "Moharram al-Haram", "Safar al-Muzaffar", "Rabi al-Awwal", "Rabi al-Aakhar",
+            "Jumada al-Ula", "Jumada al-Ukhra", "Rajab al-Asab", "Shaban al-Karim",
+            "Ramadan al-Moazzam", "Shawwal al-Mukarram", "Zilqadatil Haram", "Zilhajjatil Haram"
         ];
+        const HIJRI_MONTHS_AR = [
+            "محرم الحرام", "صفر المظفر", "ربيع الأول", "ربيع الآخر",
+            "جمادى الأولى", "جمادى الأخرى", "رجب الأصب", "شعبان الكريم",
+            "رمضان المعظم", "شوال المكرم", "ذو القعدة الحرام", "ذو الحجة الحرام"
+        ];
+        const MISRI_EPOCH_JDN = 1948439; // 1 Moharram 1 AH (Fatemi / Bohra Misri Calendar)
+        const MISRI_KABISA_YEARS = new Set([2, 5, 8, 10, 13, 16, 19, 21, 24, 27, 29]);
+
         const GREG_MONTHS = [
             "January", "February", "March", "April", "May", "June",
             "July", "August", "September", "October", "November", "December"
@@ -116,31 +125,53 @@
             </svg>`;
         }
 
+        function isMisriKabisa(year) {
+            const rem = ((year - 1) % 30) + 1;
+            return MISRI_KABISA_YEARS.has(rem);
+        }
+
+        function gregorianToJDN(year, month, day) {
+            const a = Math.floor((14 - month) / 12);
+            const y = year + 4800 - a;
+            const m = month + 12 * a - 3;
+            return day + Math.floor((153 * m + 2) / 5) + 365 * y + Math.floor(y / 4) - Math.floor(y / 100) + Math.floor(y / 400) - 32045;
+        }
+
         function getHijriParts(dateInput = new Date()) {
             const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
-            if (isNaN(d.getTime())) return { day: 1, month: 0, monthName: HIJRI_MONTHS[0], year: 1448 };
-            try {
-                const fmt = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', {
-                    day: 'numeric', month: 'numeric', year: 'numeric'
-                });
-                const parts = fmt.formatToParts(d);
-                const day = parseInt(parts.find(p => p.type === 'day')?.value || '1', 10);
-                const monthNum = parseInt(parts.find(p => p.type === 'month')?.value || '1', 10);
-                const year = parseInt(parts.find(p => p.type === 'year')?.value || '1448', 10);
-                const mIdx = Math.max(0, Math.min(11, monthNum - 1));
-                return { day, month: mIdx, monthName: HIJRI_MONTHS[mIdx], year };
-            } catch (e) {
-                const jd = Math.floor(d.getTime() / 86400000) + 2440588;
-                let l = jd - 1948440 + 10632;
-                const n = Math.floor((l - 1) / 10631);
-                l = l - 10631 * n + 354;
-                const j = (Math.floor((10985 - l) / 5316)) * (Math.floor((50 * l) / 17719)) + (Math.floor(l / 5670)) * (Math.floor((43 * l) / 15238));
-                l = l - (Math.floor((30 - j) / 15)) * (Math.floor((17719 * j) / 50)) - (Math.floor(j / 16)) * (Math.floor((15238 * j) / 43)) + 29;
-                const month = Math.max(0, Math.min(11, Math.floor((24 * l) / 709) - 1));
-                const day = l - Math.floor((709 * (month + 1)) / 24);
-                const year = 30 * n + j - 30;
-                return { day, month, monthName: HIJRI_MONTHS[month], year };
+            if (isNaN(d.getTime())) {
+                return { day: 1, month: 0, monthName: HIJRI_MONTHS[0], arabicMonth: HIJRI_MONTHS_AR[0], year: 1448 };
             }
+            const jdn = gregorianToJDN(d.getFullYear(), d.getMonth() + 1, d.getDate());
+            const daysSinceEpoch = jdn - MISRI_EPOCH_JDN;
+            if (daysSinceEpoch < 0) {
+                return { day: 1, month: 0, monthName: HIJRI_MONTHS[0], arabicMonth: HIJRI_MONTHS_AR[0], year: 1 };
+            }
+            const cycles = Math.floor(daysSinceEpoch / 10631);
+            let remDays = daysSinceEpoch % 10631;
+            let yearInCycle = 1;
+            while (yearInCycle <= 30) {
+                const yLen = MISRI_KABISA_YEARS.has(yearInCycle) ? 355 : 354;
+                if (remDays < yLen) break;
+                remDays -= yLen;
+                yearInCycle++;
+            }
+            const year = cycles * 30 + yearInCycle;
+            let monthIdx = 0;
+            while (monthIdx < 12) {
+                const mLen = (monthIdx % 2 === 0) ? 30 : (monthIdx === 11 && isMisriKabisa(year) ? 30 : 29);
+                if (remDays < mLen) break;
+                remDays -= mLen;
+                monthIdx++;
+            }
+            const day = remDays + 1;
+            return {
+                day,
+                month: monthIdx,
+                monthName: HIJRI_MONTHS[monthIdx],
+                arabicMonth: HIJRI_MONTHS_AR[monthIdx],
+                year
+            };
         }
 
         function formatHijriDate(dateInput = new Date()) {
@@ -180,9 +211,10 @@
         }
 
         // =========================================================================
-        // 2. APPLICATION STATE
+        // 2. APPLICATION STATE & LOCAL CACHE
         // =========================================================================
-        const todayHijri = getHijriParts(new Date());
+        const todayDate = new Date();
+        const todayHijri = getHijriParts(todayDate);
         const defaultHijriYear = Math.max(1448, todayHijri.year);
 
         const DEFAULT_SETTINGS = {
@@ -216,21 +248,21 @@
             },
             {
                 label: 'Thank You Note',
-                title: 'JazakAllah Khair — Ashara Niyaaz Contributions',
-                message: 'Assalamu Alaikum everyone,\n\nThank you for your timely Ashara Niyaaz contributions. May Allah reward you abundantly for your generosity and support.\n\nJazakAllah Khair!'
+                title: 'JazakAllah Khair for Your Contributions',
+                message: 'Assalamu Alaikum everyone,\n\nThank you all for your timely Ashara Niyaaz contributions this month. May Allah accept your generosity and bless you and your families.\n\nJazakAllah Khair!'
             }
         ];
 
         function loadLocalCache() {
             try {
                 const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-                return raw ? JSON.parse(raw) : {};
+                return raw ? JSON.parse(raw) : null;
             } catch (e) {
-                return {};
+                return null;
             }
         }
 
-        function loadSavedSession() {
+        function loadSession() {
             try {
                 const raw = localStorage.getItem(SESSION_KEY);
                 return raw ? JSON.parse(raw) : null;
@@ -239,34 +271,37 @@
             }
         }
 
-        const cachedData = loadLocalCache();
-        const nowDate = new Date();
+        const cached = loadLocalCache();
 
         const state = {
-            settings: { ...DEFAULT_SETTINGS, ...(cachedData.settings || {}) },
-            contributors: Array.isArray(cachedData.contributors) ? cachedData.contributors : [],
-            payments: Array.isArray(cachedData.payments) ? cachedData.payments : [],
-            notifications: Array.isArray(cachedData.notifications) ? cachedData.notifications : [],
-            session: loadSavedSession(),
+            db: null,
+            auth: null,
+            cloudConnected: false,
+            session: loadSession(),
             loginRole: 'contributor',
-            adminTab: 'overview',
             contributorTab: 'tracker',
+            adminTab: 'overview',
+            approvalsFilter: 'pending',
+            adminSearch: '',
             selectedHijriYear: defaultHijriYear,
             selectedMonths: [],
             selectedPayMethod: 'GPay',
             upiLaunched: null,
-            adminSearch: '',
-            approvalsFilter: 'pending',
             calendarMode: 'hijri',
-            calendarGregMonth: nowDate.getMonth(),
-            calendarGregYear: nowDate.getFullYear(),
-            cloudConnected: false,
-            initialSyncDone: false,
+            calendarGregMonth: todayDate.getMonth(),
+            calendarGregYear: todayDate.getFullYear(),
+            settings: { ...DEFAULT_SETTINGS, ...(cached?.settings || {}) },
+            contributors: Array.isArray(cached?.contributors) ? cached.contributors : [],
+            payments: Array.isArray(cached?.payments) ? cached.payments : [],
+            notifications: Array.isArray(cached?.notifications) ? cached.notifications : [],
             seenApprovedIds: new Set(),
             seenPendingIds: new Set(),
-            auth: null,
-            db: null,
+            seenNotificationIds: new Set(),
+            notifiedPaymentBarIds: new Set(),
+            initialSyncDone: false,
+            initialNotifSyncDone: false,
             deferredInstallPrompt: null,
+            appIconUrl: '',
             isStandaloneApp: window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true
         };
 
@@ -290,30 +325,29 @@
         }
 
         // =========================================================================
-        // 3. CLOUD SYNC (FIREBASE FIRESTORE) & AUTOMATIC EMAILJS
+        // 3. CLOUD SYNC (FIRESTORE) & EMAILJS ENGINE
         // =========================================================================
         function updateSyncBar(status, text) {
             const dot = document.getElementById('sync-dot');
             const label = document.getElementById('sync-text');
+            if (dot) {
+                dot.className = `w-2 h-2 rounded-full ${
+                    status === 'connected' ? 'bg-emerald-500'
+                    : status === 'error' ? 'bg-rose-500'
+                    : 'bg-amber-400 animate-pulse'
+                }`;
+            }
             if (label) label.textContent = text;
-            if (!dot) return;
-            dot.className = 'w-2 h-2 rounded-full ' + (
-                status === 'connected' ? 'bg-emerald-500'
-                : status === 'error' ? 'bg-rose-500'
-                : 'bg-amber-400 animate-pulse'
-            );
-        }
-
-        function getAppId() {
-            return window.__app_id || 'ashara-niyaaz-live';
         }
 
         function getPublicCol(colName) {
-            return collection(state.db, 'artifacts', getAppId(), 'public', 'data', colName);
+            const appId = window.__app_id || 'ashara-niyaaz-live';
+            return collection(state.db, 'artifacts', appId, 'public', 'data', colName);
         }
 
         function getPublicDoc(colName, docId) {
-            return doc(state.db, 'artifacts', getAppId(), 'public', 'data', colName, docId);
+            const appId = window.__app_id || 'ashara-niyaaz-live';
+            return doc(state.db, 'artifacts', appId, 'public', 'data', colName, docId);
         }
 
         async function saveDocCloud(colName, docId, data) {
@@ -323,6 +357,16 @@
                 await setDoc(getPublicDoc(colName, docId), data, { merge: true });
             } catch (err) {
                 console.warn('Cloud save failed:', err);
+            }
+        }
+
+        async function deleteDocCloud(colName, docId) {
+            saveLocalCache();
+            if (!state.cloudConnected || !state.db) return;
+            try {
+                await deleteDoc(getPublicDoc(colName, docId));
+            } catch (err) {
+                console.warn('Cloud delete failed:', err);
             }
         }
 
@@ -426,16 +470,6 @@
             }
         }
 
-        async function deleteDocCloud(colName, docId) {
-            saveLocalCache();
-            if (!state.cloudConnected || !state.db) return;
-            try {
-                await deleteDoc(getPublicDoc(colName, docId));
-            } catch (err) {
-                console.warn('Cloud delete failed:', err);
-            }
-        }
-
         async function initCloudStorage() {
             if (!window.__firebase_config || !window.__firebase_config.apiKey) {
                 updateSyncBar('error', 'Local Offline Mode');
@@ -492,10 +526,13 @@
                             if (p.status === 'approved' && !state.seenApprovedIds.has(p.id)) {
                                 state.seenApprovedIds.add(p.id);
                                 if (state.session?.role === 'contributor' && p.contributorId === state.session.userId) {
-                                    triggerDeviceNotification(
-                                        'Ashara Niyaaz — Payment Confirmed!',
-                                        `Your payment of ${formatCurrency(p.amount)} for ${getPaymentMonthsLabel(p)} has been approved. Tap to view your official PNG receipt.`
-                                    );
+                                    if (!state.notifiedPaymentBarIds.has(p.id)) {
+                                        state.notifiedPaymentBarIds.add(p.id);
+                                        triggerDeviceNotification(
+                                            'Ashara Niyaaz — Payment Confirmed!',
+                                            `Your payment of ${formatCurrency(p.amount)} for ${getPaymentMonthsLabel(p)} has been approved. Tap to view your official PNG receipt.`
+                                        );
+                                    }
                                     showToast('Payment confirmed! Official PNG receipt received.', 'success');
                                     setTimeout(() => openReceiptModal(p.id, 'official'), 350);
                                 }
@@ -507,6 +544,7 @@
                                         'New Ashara Niyaaz Payment Pending',
                                         `${p.contributorName || 'A contributor'} submitted ${formatCurrency(p.amount)} (${getPaymentMonthsLabel(p)}).`
                                     );
+                                    showToast(`New payment submitted by ${p.contributorName || 'a contributor'} (${formatCurrency(p.amount)})`, 'info');
                                 }
                             }
                         });
@@ -518,8 +556,38 @@
                 });
 
                 onSnapshot(getPublicCol('notifications'), (snap) => {
-                    state.notifications = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+                    const list = snap.docs.map(d => ({ id: d.id, ...d.data() }))
                         .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+                    if (!state.initialNotifSyncDone) {
+                        list.forEach(n => state.seenNotificationIds.add(n.id));
+                        state.initialNotifSyncDone = true;
+                    } else {
+                        list.forEach(n => {
+                            if (!state.seenNotificationIds.has(n.id)) {
+                                state.seenNotificationIds.add(n.id);
+                                if (state.session?.role === 'contributor' && (n.targetId === 'all' || n.targetId === state.session.userId)) {
+                                    if (n.type === 'receipt' && n.paymentId) {
+                                        if (!state.notifiedPaymentBarIds.has(n.paymentId)) {
+                                            state.notifiedPaymentBarIds.add(n.paymentId);
+                                            triggerDeviceNotification(
+                                                n.title || 'Ashara Niyaaz — Payment Confirmed!',
+                                                n.message || 'Your contribution has been confirmed by Admin.'
+                                            );
+                                        }
+                                    } else {
+                                        triggerDeviceNotification(
+                                            n.title || 'Ashara Niyaaz Alert',
+                                            n.message || 'You have a new message from Admin.'
+                                        );
+                                        showToast(n.title || 'New alert message received!', n.type === 'rejected' ? 'error' : 'info');
+                                    }
+                                }
+                            }
+                        });
+                    }
+
+                    state.notifications = list;
                     saveLocalCache();
                     renderPreservingFocus();
                 });
@@ -592,7 +660,20 @@
             playChime();
             if ('Notification' in window && Notification.permission === 'granted') {
                 try {
-                    new Notification(title, { body, tag: 'ashara-niyaaz-' + Date.now() });
+                    const opts = {
+                        body,
+                        tag: 'ashara-niyaaz-' + Date.now(),
+                        renotify: true
+                    };
+                    if (state.appIconUrl) {
+                        opts.icon = state.appIconUrl;
+                        opts.badge = state.appIconUrl;
+                    }
+                    const notif = new Notification(title, opts);
+                    notif.onclick = () => {
+                        try { window.focus(); } catch (e) {}
+                        notif.close();
+                    };
                 } catch (e) {}
             }
         }
@@ -605,7 +686,7 @@
             const perm = await Notification.requestPermission();
             if (perm === 'granted') {
                 showToast('Notification bar alerts enabled!', 'success');
-                triggerDeviceNotification('Ashara Niyaaz Alerts Active', 'You will now receive instant payment confirmation alerts here.');
+                triggerDeviceNotification('Ashara Niyaaz Alerts Active', 'You will now receive instant pop-up notifications in your notification bar.');
             } else {
                 showToast('Notification permission was not granted.', 'error');
             }
@@ -692,6 +773,7 @@
             try {
                 const icon192 = generateAppIconDataUrl(192);
                 const icon512 = generateAppIconDataUrl(512);
+                state.appIconUrl = icon192;
 
                 const setLink = (rel, href, sizes = '') => {
                     let link = document.querySelector(`link[rel="${rel}"]`);
@@ -839,16 +921,27 @@
             return digits;
         }
 
+        function getPaymentMonthsRangeText(monthsArr) {
+            const sorted = [...new Set((monthsArr || []).map(Number).filter(n => !isNaN(n)))].sort((a, b) => a - b);
+            if (!sorted.length) return '';
+            if (sorted.length === 1) {
+                return HIJRI_MONTHS[sorted[0]] || `Month ${sorted[0] + 1}`;
+            }
+            const first = HIJRI_MONTHS[sorted[0]] || `Month ${sorted[0] + 1}`;
+            const last = HIJRI_MONTHS[sorted[sorted.length - 1]] || `Month ${sorted[sorted.length - 1] + 1}`;
+            return `From ${first} to ${last}`;
+        }
+
         function getPaymentMonthsLabel(p) {
             const months = Array.isArray(p.months) && p.months.length ? p.months : (p.month !== undefined ? [p.month] : []);
-            const names = months.map(m => HIJRI_MONTHS[m] || `Month ${m + 1}`);
-            return `${names.join(', ')} ${p.hijriYear || p.year || defaultHijriYear} AH`;
+            const rangeText = getPaymentMonthsRangeText(months);
+            return `${rangeText} ${p.hijriYear || p.year || defaultHijriYear} AH`.trim();
         }
 
         function buildFormattedConfirmationMessage(payment, contributor) {
             const template = state.settings.autoMessageTemplate || DEFAULT_SETTINGS.autoMessageTemplate;
             const months = Array.isArray(payment.months) && payment.months.length ? payment.months : [payment.month ?? 0];
-            const monthNames = months.map(m => HIJRI_MONTHS[m] || '').join(', ');
+            const monthNames = getPaymentMonthsRangeText(months);
             const year = payment.hijriYear || payment.year || defaultHijriYear;
             return template
                 .replace(/\{name\}/g, contributor?.name || payment.contributorName || 'Contributor')
@@ -918,12 +1011,12 @@
             ctx.restore();
 
             ctx.fillStyle = '#fde68a';
-            ctx.font = 'bold 16px Inter, sans-serif';
+            ctx.font = 'bold 18px "Kanz-al-Marjaan", "Amiri", Georgia, serif';
             ctx.textAlign = 'center';
             ctx.fillText('ASHARA NIYAAZ CONTRIBUTION TRACKER', 380, 88);
 
             ctx.fillStyle = '#ffffff';
-            ctx.font = 'bold 30px Inter, sans-serif';
+            ctx.font = 'bold 31px "Kanz-al-Marjaan", "Amiri", Georgia, serif';
             ctx.fillText(statusTitle, 380, 134);
 
             drawRoundRect(ctx, 200, 158, 360, 42, 21);
@@ -947,11 +1040,13 @@
             ctx.font = '800 46px Inter, sans-serif';
             ctx.fillText(formatCurrency(payment.amount), 380, 354);
 
+            const monthsList = Array.isArray(payment.months) && payment.months.length ? payment.months : (payment.month !== undefined ? [payment.month] : []);
+            const isMultiMonth = monthsList.length > 1;
             const rows = [
                 ['Receipt ID', (payment.id || '').toUpperCase().slice(0, 16)],
                 ['Contributor', payment.contributorName || 'Member'],
-                ['Hijri Month(s)', getPaymentMonthsLabel(payment)],
-                ['Hijri Date', payment.hijriDate || formatHijriDate(payment.paymentDate || Date.now())],
+                [isMultiMonth ? 'Months (From – To)' : 'Hijri Month', getPaymentMonthsLabel(payment)],
+                ['Bohra Hijri Date', payment.hijriDate || formatHijriDate(payment.paymentDate || Date.now())],
                 ['Gregorian Date', formatGregDate(payment.paymentDate || payment.createdAt || Date.now())],
                 ['Payment Method', payment.method || 'UPI'],
                 ['Ref / UTR No.', payment.reference || 'N/A'],
@@ -975,16 +1070,16 @@
 
                 ctx.textAlign = 'right';
                 ctx.fillStyle = '#0f172a';
-                ctx.font = '700 17px Inter, sans-serif';
                 const valStr = String(val || '');
-                ctx.fillText(valStr.length > 34 ? valStr.slice(0, 33) + '…' : valStr, 680, y);
+                ctx.font = valStr.length > 34 ? '700 14px "Kanz-al-Marjaan", "Amiri", Inter, sans-serif' : '700 17px "Kanz-al-Marjaan", "Amiri", Inter, sans-serif';
+                ctx.fillText(valStr.length > 52 ? valStr.slice(0, 51) + '…' : valStr, 680, y);
                 ctx.textAlign = 'left';
                 y += 50;
             });
 
             ctx.textAlign = 'center';
             ctx.fillStyle = '#059669';
-            ctx.font = '600 15px Inter, sans-serif';
+            ctx.font = '600 17px "Kanz-al-Marjaan", "Amiri", Georgia, serif';
             ctx.fillText(isConfirmed ? 'JazakAllah Khair for your generous contribution.' : 'This is a temporary submission slip awaiting Admin verification.', 380, 862);
             ctx.fillStyle = '#94a3b8';
             ctx.font = '500 13px Inter, sans-serif';
@@ -1035,31 +1130,6 @@
             }
             downloadDataUrl(dataUrl, `Ashara_Niyaaz_Receipt_${(p.contributorName || 'member').replace(/\s+/g, '_')}.png`);
             showToast('Receipt PNG downloaded! Attach it in WhatsApp or Email.', 'info');
-        }
-
-        async function sendBackgroundEmailJS(payment, contributor, message) {
-            const { emailjsServiceId, emailjsTemplateId, emailjsPublicKey } = state.settings;
-            if (!emailjsServiceId || !emailjsTemplateId || !emailjsPublicKey || !contributor?.email) return false;
-            try {
-                const resp = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        service_id: emailjsServiceId,
-                        template_id: emailjsTemplateId,
-                        user_id: emailjsPublicKey,
-                        template_params: {
-                            to_email: contributor.email,
-                            to_name: contributor.name,
-                            subject: `Ashara Niyaaz Payment Confirmed — ${getPaymentMonthsLabel(payment)}`,
-                            message
-                        }
-                    })
-                });
-                return resp.ok;
-            } catch (e) {
-                return false;
-            }
         }
 
         // =========================================================================
@@ -1394,7 +1464,7 @@
             const months = [...state.selectedMonths];
             const monthlyAmt = Number(me.monthlyAmount || state.settings.defaultAmount || 500);
             const totalAmount = monthlyAmt * months.length;
-            const monthLabel = months.map(m => HIJRI_MONTHS[m]).join(', ') + ` ${state.selectedHijriYear} AH`;
+            const monthLabel = `${getPaymentMonthsRangeText(months)} ${state.selectedHijriYear} AH`;
             const upiNote = `Ashara Niyaaz ${monthLabel} - ${me.name}`;
             const method = state.selectedPayMethod || 'GPay';
             const appLink = buildUpiPaymentLink(method, totalAmount, upiNote);
@@ -1519,7 +1589,6 @@
             state.upiLaunched = null;
             await saveDocCloud('payments', payment.id, payment);
 
-            // Automatically email Admin in the background when a contributor pays
             sendAdminNewPaymentEmail(payment, me).catch(() => {});
 
             closeModal();
@@ -1620,7 +1689,7 @@
         }
 
         // =========================================================================
-        // 10. ADMIN ACTIONS (APPROVE, MANUAL PAY, CONTRIBUTORS, QR, SETTINGS)
+        // 10. ADMIN ACTIONS (APPROVE, REJECT, MANUAL PAY, CONTRIBUTORS, QR, SETTINGS)
         // =========================================================================
         async function deliverOfficialReceiptAndConfirm(payment) {
             const contributor = state.contributors.find(c => c.id === payment.contributorId);
@@ -1637,6 +1706,7 @@
                 createdAt: Date.now()
             };
             state.notifications.unshift(notif);
+            state.seenNotificationIds.add(notif.id);
             await saveDocCloud('notifications', notif.id, notif);
 
             let emailStatus = null;
@@ -1672,6 +1742,12 @@
             p.approvedAt = Date.now();
             state.seenApprovedIds.add(p.id);
             await saveDocCloud('payments', p.id, p);
+
+            // Pop-up notification in Admin's notification bar right on approval
+            triggerDeviceNotification(
+                `Payment Approved — ${p.contributorName || 'Contributor'}`,
+                `Approved ${formatCurrency(p.amount)} for ${getPaymentMonthsLabel(p)}. Official PNG receipt sent.`
+            );
             showToast('Payment approved & official PNG receipt delivered!', 'success');
             render();
             await deliverOfficialReceiptAndConfirm(p);
@@ -1687,6 +1763,26 @@
                 async () => {
                     state.payments = state.payments.filter(x => x.id !== paymentId);
                     await deleteDocCloud('payments', paymentId);
+
+                    // Notify contributor via Alerts so they also receive a notification bar pop-up
+                    const rejNotif = {
+                        id: uid('notif'),
+                        targetId: p.contributorId,
+                        title: `Payment Rejected — ${getPaymentMonthsLabel(p)}`,
+                        message: `Your pending payment of ${formatCurrency(p.amount)} (${p.method || 'UPI'}) was rejected by Admin. Please verify your transaction or contact Admin.`,
+                        type: 'rejected',
+                        read: false,
+                        createdAt: Date.now()
+                    };
+                    state.notifications.unshift(rejNotif);
+                    state.seenNotificationIds.add(rejNotif.id);
+                    await saveDocCloud('notifications', rejNotif.id, rejNotif);
+
+                    // Pop-up notification in Admin's notification bar right on rejection
+                    triggerDeviceNotification(
+                        `Payment Rejected — ${p.contributorName || 'Contributor'}`,
+                        `Rejected pending payment of ${formatCurrency(p.amount)} for ${getPaymentMonthsLabel(p)}.`
+                    );
                     showToast('Pending payment rejected.', 'info');
                     render();
                 }
@@ -1698,7 +1794,7 @@
             if (!p) return;
             openConfirmModal(
                 'Delete Payment Record?',
-                `Delete payment of ${formatCurrency(p.amount)} for ${p.contributorName}? This will mark those month(s) as unpaid again.`,
+                `Permanently remove ${formatCurrency(p.amount)} (${getPaymentMonthsLabel(p)}) for ${p.contributorName}?`,
                 'Delete Record',
                 async () => {
                     state.payments = state.payments.filter(x => x.id !== paymentId);
@@ -1989,6 +2085,12 @@
 
             await saveDocCloud('payments', payment.id, payment);
             closeModal();
+            if (status === 'approved') {
+                triggerDeviceNotification(
+                    `Payment Approved — ${c.name}`,
+                    `Recorded & approved ${formatCurrency(amount)} for ${getPaymentMonthsLabel(payment)}.`
+                );
+            }
             showToast(status === 'approved' ? 'Payment recorded & confirmed!' : 'Pending payment recorded.', 'success');
             render();
 
@@ -2081,6 +2183,7 @@
                 createdAt: Date.now()
             };
             state.notifications.unshift(notif);
+            state.seenNotificationIds.add(notif.id);
             await saveDocCloud('notifications', notif.id, notif);
             showToast(targetId === 'all' ? 'Broadcast sent to everyone!' : 'Announcement sent!', 'success');
             render();
@@ -2183,6 +2286,9 @@
             const hijriHeader = firstHijri.month === lastHijri.month
                 ? `${firstHijri.monthName} ${firstHijri.year} AH`
                 : `${firstHijri.monthName} – ${lastHijri.monthName} ${lastHijri.year} AH`;
+            const hijriArabicHeader = firstHijri.month === lastHijri.month
+                ? firstHijri.arabicMonth
+                : `${firstHijri.arabicMonth} – ${lastHijri.arabicMonth}`;
 
             const paymentsByDate = {};
             state.payments.forEach(p => {
@@ -2244,12 +2350,15 @@
                 <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5">
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
                         <div>
-                            <h2 class="text-base sm:text-lg font-extrabold text-emerald-900">${hijriHeader}</h2>
-                            <p class="text-xs text-slate-500">${GREG_MONTHS[gMonth]} ${gYear} • Today: ${formatHijriDate()}</p>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h2 class="text-lg sm:text-xl font-bold text-emerald-900 font-kanz">${hijriHeader}</h2>
+                                <span class="text-base sm:text-lg text-emerald-700 font-kanz" dir="rtl">${hijriArabicHeader}</span>
+                            </div>
+                            <p class="text-xs text-slate-500">Bohra (Misri) Calendar • ${GREG_MONTHS[gMonth]} ${gYear} • Today: <span class="font-kanz font-bold text-emerald-800">${formatHijriDate()}</span></p>
                         </div>
                         <div class="inline-flex bg-slate-100 p-1 rounded-xl self-start">
                             ${[
-                                ['hijri', 'Hijri'],
+                                ['hijri', 'Bohra Hijri'],
                                 ['dual', 'Dual'],
                                 ['gregorian', 'Gregorian']
                             ].map(([m, label]) => `
@@ -2299,8 +2408,8 @@
                     <div class="w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden animate-fade">
                         <div class="bg-gradient-to-r from-emerald-900 to-emerald-800 px-6 py-7 text-center text-white">
                             <div class="flex justify-center mb-3">${getLogoSVG(64)}</div>
-                            <h1 class="text-2xl font-extrabold tracking-tight">Ashara Niyaaz</h1>
-                            <p class="text-emerald-200 text-xs mt-1 font-medium">Contribution Tracker • ${escapeHtml(formatHijriDate())}</p>
+                            <h1 class="text-3xl font-bold tracking-tight font-kanz">Ashara Niyaaz</h1>
+                            <p class="text-emerald-200 text-xs mt-1 font-medium">Bohra Hijri Tracker • <span class="font-kanz text-sm">${escapeHtml(formatHijriDate())}</span></p>
                         </div>
 
                         <div class="p-6">
@@ -2382,9 +2491,12 @@
                     : '<span class="text-[10px] font-semibold text-slate-400">Due 1st–5th</span>';
 
                 return `
-                    <button onclick="toggleMonthSelection(${idx})" class="p-3.5 rounded-2xl border text-left transition flex flex-col justify-between min-h-[96px] ${cardStyle}">
+                    <button onclick="toggleMonthSelection(${idx})" class="p-3.5 rounded-2xl border text-left transition flex flex-col justify-between min-h-[104px] ${cardStyle}">
                         <div class="flex items-start justify-between gap-1">
-                            <span class="text-xs font-extrabold leading-tight">${mName}</span>
+                            <div>
+                                <div class="text-sm font-bold leading-tight font-kanz">${mName}</div>
+                                <div class="text-xs opacity-75 font-kanz leading-snug mt-0.5" dir="rtl">${HIJRI_MONTHS_AR[idx] || ''}</div>
+                            </div>
                             <span class="text-[10px] font-semibold opacity-70">${idx + 1}</span>
                         </div>
                         <div class="mt-2">
@@ -2402,7 +2514,7 @@
                         <div class="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 mb-4 flex items-center justify-between gap-3">
                             <div class="flex items-center gap-2.5">
                                 <i class="fa-solid fa-bell text-emerald-700"></i>
-                                <p class="text-xs text-emerald-900 font-medium">Enable notification bar alerts for instant payment confirmations.</p>
+                                <p class="text-xs text-emerald-900 font-medium">Enable notification bar pop-ups for instant alerts & payment confirmations.</p>
                             </div>
                             <button onclick="requestNotificationPermission()" class="shrink-0 px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold">Enable</button>
                         </div>
@@ -2422,7 +2534,7 @@
                     </div>
 
                     <div class="flex items-center justify-between mb-3">
-                        <h2 class="text-sm font-extrabold text-slate-800">Hijri Monthly Tracker</h2>
+                        <h2 class="text-base font-bold text-slate-800 font-kanz">Bohra Hijri Monthly Tracker</h2>
                         <div class="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl p-1">
                             <button onclick="changeHijriYear(-1)" class="w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-700"><i class="fa-solid fa-chevron-left text-xs"></i></button>
                             <span class="px-2 text-xs font-extrabold text-emerald-900">${yr} AH</span>
@@ -2999,7 +3111,7 @@
                             ` : ''}
                             ${!notifAllowed && ('Notification' in window) ? `
                                 <button onclick="requestNotificationPermission()" class="px-2.5 py-1.5 rounded-xl bg-amber-400 text-slate-950 text-xs font-bold">
-                                    <i class="fa-solid fa-bell mr-1"></i> Alerts
+                                    <i class="fa-solid fa-bell mr-1"></i> Enable Alerts
                                 </button>
                             ` : ''}
                             <button onclick="logout()" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-rose-600 text-xs font-semibold">

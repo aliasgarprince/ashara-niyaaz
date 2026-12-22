@@ -2978,7 +2978,6 @@
 
             let emailSentCount = 0;
             let waSentCount = 0;
-            let emailSentCount = 0;
             for (const c of recipients) {
                 if (state.settings.autoEmailContributor !== false && c.email && state.settings.emailjsServiceId) {
                     const eRes = await sendEmailJS({ toEmail: c.email, toName: c.name, subject: title, message });
@@ -3020,6 +3019,7 @@
             const label = period === 'past' ? 'Past Month' : 'Present Month';
 
             let waSentCount = 0;
+            let emailSentCount = 0;
             for (const c of unpaidList) {
                 const title = `Niyaaz Payment Reminder — ${monthName} ${targetPeriod.year} AH`;
                 const message = `Assalamu Alaikum ${c.name},\n\nThis is a friendly reminder that your Ashara Niyaaz contribution (${formatCurrency(c.monthlyAmount || state.settings.defaultAmount || 500)}) for ${monthName} ${targetPeriod.year} AH (${monthAr} ${yrKanz} هـ) has not been logged yet.\n\nPlease pay via GPay, UPI, or QR code in your contributor portal.\n\nJazakAllah Khair!`;

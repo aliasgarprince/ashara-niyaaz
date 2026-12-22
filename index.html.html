@@ -1074,6 +1074,48 @@
             return `upi://pay?${params}`;
         }
 
+        function getUpiAppHomeUrl(method) {
+            const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+            const isAndroid = /Android/i.test(navigator.userAgent);
+            if (method === 'GPay') {
+                if (isAndroid) return 'intent://#Intent;package=com.google.android.apps.nbu.paisa.user;end;';
+                if (isIOS) return 'gpay://';
+                return '';
+            }
+            if (method === 'PhonePe') {
+                if (isAndroid) return 'intent://#Intent;package=com.phonepe.app;end;';
+                if (isIOS) return 'phonepe://';
+                return '';
+            }
+            if (method === 'Paytm') {
+                if (isAndroid) return 'intent://#Intent;package=net.one97.paytm;end;';
+                if (isIOS) return 'paytmmp://';
+                return '';
+            }
+            return '';
+        }
+
+        async function copyUpiAndOpenApp(method = 'GPay', amount = 0) {
+            const upiId = (state.settings.upiId || '').trim();
+            if (!upiId) {
+                showToast('Admin UPI ID is not configured yet.', 'error');
+                return;
+            }
+            await copyToClipboard(
+                upiId,
+                `UPI ID copied! Open ${method}, paste it & pay ${amount ? formatCurrency(amount) : ''}.`.trim()
+            );
+            if (amount) {
+                state.upiLaunched = { method, amount, ts: Date.now() };
+            }
+            const appHomeUrl = getUpiAppHomeUrl(method);
+            if (appHomeUrl) {
+                setTimeout(() => {
+                    window.location.href = appHomeUrl;
+                }, 350);
+            }
+        }
+
         function getQrImageUrl(amount, note) {
             if (state.settings.customQrDataUrl) return state.settings.customQrDataUrl;
             const upiUri = `upi://pay?${buildUpiParams(amount || state.settings.defaultAmount || 500, note || 'Ashara Niyaaz')}`;
@@ -1787,31 +1829,33 @@
             const amount = me?.monthlyAmount || state.settings.defaultAmount || 500;
             const note = `Ashara Niyaaz - ${me?.name || 'Contribution'}`;
             const qrUrl = getQrImageUrl(amount, note);
-            const gpayLink = buildUpiPaymentLink('GPay', amount, note);
 
             openModal(`
                 <div class="p-5 sm:p-6 text-center">
                     <div class="flex items-center justify-between mb-3">
-                        <h3 class="text-base font-bold text-slate-900">Scan QR to Pay</h3>
+                        <h3 class="text-base font-bold text-slate-900">Scan QR or Copy UPI ID</h3>
                         <button onclick="closeModal()" class="text-slate-400 hover:text-slate-600 p-1"><i class="fa-solid fa-xmark text-lg"></i></button>
                     </div>
                     <p class="text-xs text-slate-500 mb-3">${escapeHtml(state.settings.payeeName || 'Ashara Niyaaz')}</p>
                     <div class="bg-slate-50 border border-slate-200 rounded-2xl p-4 inline-block mb-3">
                         <img src="${qrUrl}" alt="UPI QR Code" class="w-56 h-56 object-contain mx-auto rounded-xl bg-white p-1" />
                     </div>
-                    <div class="mb-4">
-                        <a href="${gpayLink}" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold hover:bg-emerald-100">
+                    <div class="mb-3">
+                        <button type="button" onclick="copyToClipboard('${escapeHtml(state.settings.upiId || '')}', 'UPI ID copied! Paste it in GPay to pay.')" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold hover:bg-emerald-100">
                             <i class="fa-brands fa-google-pay text-lg"></i>
                             <span>${escapeHtml(state.settings.upiId || 'Not configured')}</span>
-                            <i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>
-                        </a>
-                        <p class="text-[11px] text-slate-400 mt-1">Tap GPay ID above to open Google Pay directly</p>
+                            <i class="fa-regular fa-copy text-[11px]"></i>
+                        </button>
+                        <p class="text-[11px] text-slate-500 mt-1.5">Copy UPI ID, open GPay manually & paste to avoid bank limit errors.</p>
                     </div>
+                    <button type="button" onclick="copyUpiAndOpenApp('GPay', ${amount})" class="w-full py-2.5 mb-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm">
+                        <i class="fa-regular fa-copy mr-1"></i> Copy UPI ID & Open GPay
+                    </button>
                     <div class="grid grid-cols-2 gap-2.5">
-                        <button onclick="downloadDataUrl('${qrUrl}', 'Ashara_Niyaaz_QR.png')" class="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold">
+                        <button type="button" onclick="downloadDataUrl('${qrUrl}', 'Ashara_Niyaaz_QR.png')" class="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold">
                             <i class="fa-solid fa-download mr-1"></i> Save QR
                         </button>
-                        <button onclick="copyToClipboard('${escapeHtml(state.settings.upiId || '')}', 'UPI ID copied!')" class="py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold">
+                        <button type="button" onclick="copyToClipboard('${escapeHtml(state.settings.upiId || '')}', 'UPI ID copied!')" class="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold">
                             <i class="fa-regular fa-copy mr-1"></i> Copy UPI ID
                         </button>
                     </div>
@@ -1883,9 +1927,6 @@
             const monthLabel = `${getPaymentMonthsRangeText(months)} ${state.selectedHijriYear} AH`;
             const upiNote = `Ashara Niyaaz ${monthLabel} - ${me.name}`;
             const method = state.selectedPayMethod || 'GPay';
-            const appLink = buildUpiPaymentLink(method, totalAmount, upiNote);
-            const fallbackUpiLink = buildUpiPaymentLink('UPI', totalAmount, upiNote);
-            const gpayDirectLink = buildUpiPaymentLink('GPay', totalAmount, upiNote);
             const qrUrl = getQrImageUrl(totalAmount, upiNote);
             const isUpi = ['GPay', 'PhonePe', 'Paytm', 'UPI'].includes(method);
 
@@ -1926,27 +1967,33 @@
 
                     ${isUpi ? `
                         <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 mb-4 text-center">
-                            <div class="text-[11px] font-semibold text-slate-500 mb-2">Tap GPay ID or Scan QR to Pay</div>
-                            <a href="${gpayDirectLink}" onclick="markUpiLaunched('GPay', ${totalAmount})" class="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-emerald-300 text-emerald-800 font-bold text-xs shadow-xs hover:bg-emerald-50 mb-3">
+                            <div class="text-[11px] font-semibold text-slate-500 mb-2">Copy UPI ID & Pay Manually in ${escapeHtml(method)} (or Scan QR)</div>
+                            <button type="button" onclick="copyToClipboard('${escapeHtml(state.settings.upiId || '')}', 'UPI ID copied! Paste it in ${escapeHtml(method)} and pay ${formatCurrency(totalAmount)}.')" class="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-emerald-300 text-emerald-800 font-bold text-xs shadow-xs hover:bg-emerald-50 mb-3">
                                 <i class="fa-brands fa-google-pay text-lg"></i>
                                 <span>${escapeHtml(state.settings.upiId || 'Configure UPI in Admin')}</span>
-                                <i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>
-                            </a>
+                                <i class="fa-regular fa-copy text-[11px]"></i>
+                            </button>
 
-                            <div class="flex flex-col sm:flex-row items-center justify-center gap-3 mb-3">
+                            <div class="flex flex-col sm:flex-row items-center justify-center gap-3 mb-2.5">
                                 <img src="${qrUrl}" alt="Payment QR" class="w-36 h-36 object-contain rounded-xl bg-white p-1.5 border border-slate-200" />
                                 <div class="flex flex-col gap-2 w-full sm:w-auto">
-                                    <a href="${appLink}" onclick="markUpiLaunched('${method}', ${totalAmount})" class="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm">
-                                        <i class="fa-solid fa-mobile-screen-button"></i> Open ${method} & Pay ${formatCurrency(totalAmount)}
-                                    </a>
-                                    <a href="${fallbackUpiLink}" onclick="markUpiLaunched('UPI', ${totalAmount})" class="text-[11px] font-semibold text-emerald-700 hover:underline">
-                                        Or open any other UPI app
-                                    </a>
+                                    <button type="button" onclick="copyUpiAndOpenApp('${method}', ${totalAmount})" class="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm">
+                                        <i class="fa-regular fa-copy"></i> ${method === 'UPI' ? 'Copy UPI ID to Pay ' + formatCurrency(totalAmount) : 'Copy UPI ID & Open ' + method}
+                                    </button>
+                                    <button type="button" onclick="copyToClipboard('${escapeHtml(state.settings.upiId || '')}', 'UPI ID copied!')" class="px-3 py-1.5 rounded-lg bg-white border border-emerald-200 text-emerald-800 text-[11px] font-bold hover:bg-emerald-50">
+                                        <i class="fa-regular fa-copy mr-1"></i> Copy UPI ID Only
+                                    </button>
                                     <button type="button" onclick="downloadDataUrl('${qrUrl}', 'Ashara_Niyaaz_QR.png')" class="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-[11px] font-semibold hover:bg-slate-100">
                                         <i class="fa-solid fa-download mr-1"></i> Save QR Image
                                     </button>
                                 </div>
                             </div>
+                            <p class="text-[11px] text-slate-500 leading-snug bg-white border border-slate-200 rounded-xl px-3 py-2 text-left">
+                                <strong>How to pay without bank limit errors:</strong><br/>
+                                1. Tap <strong>Copy UPI ID & Open ${escapeHtml(method)}</strong> above.<br/>
+                                2. Paste the UPI ID in ${escapeHtml(method)} and pay <strong>${formatCurrency(totalAmount)}</strong>.<br/>
+                                3. Return here and tap <strong>Submit Payment & Get Slip</strong>.
+                            </p>
                         </div>
                     ` : ''}
 
@@ -4062,6 +4109,7 @@
             openQuickQrModal,
             selectPaymentMethod,
             markUpiLaunched,
+            copyUpiAndOpenApp,
             openPaymentModal,
             handleSubmitPayment,
             openReceiptModal,

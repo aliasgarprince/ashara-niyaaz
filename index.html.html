@@ -1311,13 +1311,16 @@
             a.remove();
         }
 
-        function downloadPaymentPNG(paymentId, mode = 'auto') {
+        function downloadPaymentPNG(paymentId, mode = 'official') {
             const p = state.payments.find(x => x.id === paymentId);
             if (!p) return;
-            const url = generateReceiptPNGDataUrl(p, mode);
-            const prefix = (mode === 'official' || p.status === 'approved') ? 'Ashara_Niyaaz_Receipt' : 'Ashara_Niyaaz_Slip';
-            downloadDataUrl(url, `${prefix}_${(p.contributorName || 'member').replace(/\s+/g, '_')}.png`);
-            showToast('PNG saved to your device!', 'success');
+            if (p.status !== 'approved') {
+                showToast('Receipt is only available after your payment is confirmed.', 'info');
+                return;
+            }
+            const url = generateReceiptPNGDataUrl(p, 'official');
+            downloadDataUrl(url, `Ashara_Niyaaz_Receipt_${(p.contributorName || 'member').replace(/\s+/g, '_')}.png`);
+            showToast('Official Receipt PNG saved to your device!', 'success');
         }
 
         async function sharePaymentPNG(paymentId) {
@@ -1813,8 +1816,12 @@
             const me = getCurrentContributor();
             if (!me) return;
             const info = getMonthPaymentStatus(me.id, state.selectedHijriYear, monthIdx);
-            if (info.status !== 'unpaid') {
-                if (info.payment) openReceiptModal(info.payment.id, info.status === 'approved' ? 'official' : 'slip');
+            if (info.status === 'approved') {
+                if (info.payment) openReceiptModal(info.payment.id, 'official');
+                return;
+            }
+            if (info.status === 'pending') {
+                showToast('Payment is pending Admin verification. Your receipt will unlock once confirmed.', 'info');
                 return;
             }
             const pos = state.selectedMonths.indexOf(monthIdx);
@@ -1893,7 +1900,7 @@
                         </span>
                         <div>
                             <div class="text-xs font-extrabold text-emerald-900">${escapeHtml(info.method)} Transaction Successful!</div>
-                            <p class="text-[11px] text-emerald-800 mt-0.5">Your ${formatCurrency(info.amount)} payment is ready to log. Tap <strong>Submit Payment & Get Slip</strong> below (UTR is optional).</p>
+                            <p class="text-[11px] text-emerald-800 mt-0.5">Your ${formatCurrency(info.amount)} payment is ready to log. Check the box & tap <strong>Submit Payment for Verification</strong> below (UTR is optional).</p>
                         </div>
                     </div>
                 `;
@@ -1992,7 +1999,7 @@
                                 <strong>How to pay without bank limit errors:</strong><br/>
                                 1. Tap <strong>Copy UPI ID & Open ${escapeHtml(method)}</strong> above.<br/>
                                 2. Paste the UPI ID in ${escapeHtml(method)} and pay <strong>${formatCurrency(totalAmount)}</strong>.<br/>
-                                3. Return here and tap <strong>Submit Payment & Get Slip</strong>.
+                                3. Return here, confirm payment below & tap <strong>Submit Payment for Verification</strong>.
                             </p>
                         </div>
                     ` : ''}
@@ -2008,8 +2015,12 @@
                             <input id="pay-note" type="text" value="${escapeHtml(preservedNote)}" placeholder="Any extra detail (optional)"
                                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
                         </div>
+                        <label class="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-950 font-semibold cursor-pointer">
+                            <input id="pay-confirm-check" type="checkbox" required class="mt-0.5 w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600 shrink-0" />
+                            <span>I have completed the payment of <strong>${formatCurrency(totalAmount)}</strong>. <span class="font-normal text-slate-600">(Official receipt will unlock once Admin confirms your payment.)</span></span>
+                        </label>
                         <button type="submit" class="w-full py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-sm shadow-sm">
-                            Submit Payment & Get Slip
+                            Submit Payment for Verification
                         </button>
                     </form>
                 </div>
@@ -2056,30 +2067,45 @@
             sendAdminNewPaymentEmail(payment, me).catch(() => {});
 
             closeModal();
-            showToast('Transaction Successful! Your payment slip is ready.', 'success');
+            showToast('Payment submitted for Admin verification!', 'success');
             render();
 
-            setTimeout(() => openReceiptModal(payment.id, 'slip', true), 150);
+            setTimeout(() => openPaymentSubmittedModal(payment), 150);
         }
 
-        function openReceiptModal(paymentId, mode = 'auto', showSuccessBanner = false) {
+        function openPaymentSubmittedModal(payment) {
+            openModal(`
+                <div class="p-5 sm:p-6 text-center">
+                    <div class="w-12 h-12 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center mx-auto mb-3">
+                        <i class="fa-solid fa-clock text-2xl"></i>
+                    </div>
+                    <h3 class="text-base font-extrabold text-slate-900">Payment Submitted for Verification</h3>
+                    <p class="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                        Your <strong>${escapeHtml(payment.method || 'GPay')}</strong> payment of <strong>${formatCurrency(payment.amount)}</strong> for <strong>${escapeHtml(getPaymentMonthsLabel(payment))}</strong> has been sent to Admin.
+                    </p>
+                    <div class="mt-4 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-center justify-center gap-2">
+                        <i class="fa-solid fa-lock text-slate-400"></i>
+                        <span>Your <strong>Official Receipt</strong> will unlock automatically once Admin confirms your payment.</span>
+                    </div>
+                    <button onclick="closeModal()" class="mt-4 w-full py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold">
+                        Done
+                    </button>
+                </div>
+            `, 'max-w-sm');
+        }
+
+        function openReceiptModal(paymentId, mode = 'official', showSuccessBanner = false) {
             const p = state.payments.find(x => x.id === paymentId);
             if (!p) return;
-            const isOfficial = mode === 'official' || (mode === 'auto' && p.status === 'approved');
-            const imgUrl = generateReceiptPNGDataUrl(p, isOfficial ? 'official' : 'slip');
-            const title = isOfficial ? 'Official Confirmed Receipt' : 'Contribution Payment Slip';
+            if (p.status !== 'approved') {
+                showToast('Receipt is only available after your payment is confirmed.', 'info');
+                return;
+            }
+            const imgUrl = generateReceiptPNGDataUrl(p, 'official');
+            const title = 'Official Confirmed Receipt';
 
             openModal(`
                 <div class="p-5 sm:p-6">
-                    ${showSuccessBanner ? `
-                        <div class="bg-emerald-600 text-white rounded-2xl p-4 mb-4 text-center shadow-sm animate-fade">
-                            <div class="w-11 h-11 rounded-full bg-white/20 flex items-center justify-center mx-auto mb-2">
-                                <i class="fa-solid fa-circle-check text-2xl"></i>
-                            </div>
-                            <h3 class="text-base font-extrabold">Transaction Successful!</h3>
-                            <p class="text-xs text-emerald-100 mt-0.5">Your ${escapeHtml(p.method || 'GPay')} contribution of ${formatCurrency(p.amount)} has been submitted for Admin approval.</p>
-                        </div>
-                    ` : ''}
                     <div class="flex items-center justify-between mb-3">
                         <div>
                             <h3 class="text-base font-bold text-slate-900">${title}</h3>
@@ -2091,8 +2117,8 @@
                         <img src="${imgUrl}" alt="${title}" class="w-full rounded-xl shadow-xs" />
                     </div>
                     <div class="grid grid-cols-2 gap-2.5">
-                        <button onclick="downloadPaymentPNG('${p.id}', '${isOfficial ? 'official' : 'slip'}')" class="py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold">
-                            <i class="fa-solid fa-download mr-1.5"></i> Save PNG ${isOfficial ? 'Receipt' : 'Slip'}
+                        <button onclick="downloadPaymentPNG('${p.id}', 'official')" class="py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold">
+                            <i class="fa-solid fa-download mr-1.5"></i> Save PNG Receipt
                         </button>
                         <button onclick="closeModal()" class="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold">
                             Done
@@ -3199,9 +3225,9 @@
                     : 'bg-white border-slate-200 text-slate-800 hover:border-emerald-400';
 
                 const statusLabel = info.status === 'approved'
-                    ? '<span class="text-[10px] font-bold text-emerald-700"><i class="fa-solid fa-circle-check mr-0.5"></i> Paid • Receipt</span>'
+                    ? '<span class="text-[10px] font-bold text-emerald-700"><i class="fa-solid fa-circle-check mr-0.5"></i> Paid • Get Receipt</span>'
                     : info.status === 'pending'
-                    ? '<span class="text-[10px] font-bold text-amber-700"><i class="fa-solid fa-clock mr-0.5"></i> Pending • Slip</span>'
+                    ? '<span class="text-[10px] font-bold text-amber-700"><i class="fa-solid fa-clock mr-0.5"></i> Pending Verification</span>'
                     : isSelected
                     ? '<span class="text-[10px] font-bold text-emerald-100"><i class="fa-solid fa-check mr-0.5"></i> Selected</span>'
                     : '<span class="text-[10px] font-semibold text-slate-400">Due 1st–5th</span>';
@@ -3295,12 +3321,18 @@
                                             <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(p.method)} • Ref: ${escapeHtml(p.reference || 'N/A')} • ${escapeHtml(p.hijriDate || formatHijriDate(p.createdAt))}</div>
                                         </div>
                                         <div class="flex items-center gap-2">
-                                            <button onclick="openReceiptModal('${p.id}', '${p.status === 'approved' ? 'official' : 'slip'}')" class="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold hover:bg-emerald-100">
-                                                <i class="fa-solid fa-receipt mr-1"></i> ${p.status === 'approved' ? 'Official Receipt' : 'View Slip'}
-                                            </button>
-                                            <button onclick="downloadPaymentPNG('${p.id}', '${p.status === 'approved' ? 'official' : 'slip'}')" class="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold hover:bg-slate-200">
-                                                <i class="fa-solid fa-download"></i>
-                                            </button>
+                                            ${p.status === 'approved' ? `
+                                                <button onclick="openReceiptModal('${p.id}', 'official')" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs">
+                                                    <i class="fa-solid fa-receipt mr-1"></i> Get Receipt
+                                                </button>
+                                                <button onclick="downloadPaymentPNG('${p.id}', 'official')" class="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold hover:bg-slate-200" title="Download Receipt PNG">
+                                                    <i class="fa-solid fa-download"></i>
+                                                </button>
+                                            ` : `
+                                                <span class="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">
+                                                    <i class="fa-solid fa-lock mr-1"></i> Receipt unlocks after confirmation
+                                                </span>
+                                            `}
                                         </div>
                                     </div>
                                 `).join('')}
@@ -3326,10 +3358,10 @@
                                             <span class="text-[10px] text-slate-400 shrink-0">${escapeHtml(formatHijriDate(n.createdAt))}</span>
                                         </div>
                                         <p class="text-xs text-slate-600 mt-1 leading-relaxed whitespace-pre-line">${escapeHtml(n.message)}</p>
-                                        ${n.paymentId ? `
+                                        ${(n.paymentId && state.payments.some(p => p.id === n.paymentId && p.status === 'approved')) ? `
                                             <div class="flex items-center gap-2 mt-2.5">
                                                 <button onclick="openReceiptModal('${n.paymentId}', 'official')" class="px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-[11px] font-bold">
-                                                    <i class="fa-solid fa-file-image mr-1"></i> View Official PNG Receipt
+                                                    <i class="fa-solid fa-receipt mr-1"></i> Get Official Receipt
                                                 </button>
                                                 <button onclick="downloadPaymentPNG('${n.paymentId}', 'official')" class="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">
                                                     <i class="fa-solid fa-download mr-1"></i> Save PNG

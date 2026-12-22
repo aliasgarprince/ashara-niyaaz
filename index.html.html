@@ -88,6 +88,50 @@
         ];
         const MISRI_EPOCH_JDN = 1948439; // 1 Moharram 1 AH (Fatemi / Bohra Misri Calendar)
         const MISRI_KABISA_YEARS = new Set([2, 5, 8, 10, 13, 16, 19, 21, 24, 27, 29]);
+        const KANZ_DIGITS = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+
+        function toKanzDigits(val) {
+            return String(val ?? '').replace(/\d/g, d => KANZ_DIGITS[Number(d)] || d);
+        }
+
+        function getMisriMonthLength(year, monthIdx) {
+            return (monthIdx % 2 === 0) ? 30 : (monthIdx === 11 && isMisriKabisa(year) ? 30 : 29);
+        }
+
+        function hijriToJDN(year, monthIdx, day) {
+            const cycles = Math.floor((year - 1) / 30);
+            const yearInCycle = ((year - 1) % 30) + 1;
+            let days = cycles * 10631;
+            for (let y = 1; y < yearInCycle; y++) {
+                days += MISRI_KABISA_YEARS.has(y) ? 355 : 354;
+            }
+            for (let m = 0; m < monthIdx; m++) {
+                days += getMisriMonthLength(year, m);
+            }
+            days += (day - 1);
+            return MISRI_EPOCH_JDN + days;
+        }
+
+        function jdnToGregorian(jdn) {
+            const a = jdn + 32044;
+            const b = Math.floor((4 * a + 3) / 146097);
+            const c = a - Math.floor((146097 * b) / 4);
+            const d = Math.floor((4 * c + 3) / 1461);
+            const e = c - Math.floor((1461 * d) / 4);
+            const m = Math.floor((5 * e + 2) / 153);
+            const day = e - Math.floor((153 * m + 2) / 5) + 1;
+            const month = m + 3 - 12 * Math.floor(m / 10);
+            const year = 100 * b + d - 4800 + Math.floor(m / 10);
+            return new Date(year, month - 1, day);
+        }
+
+        function hijriToGregorianDate(year, monthIdx, day) {
+            return jdnToGregorian(hijriToJDN(year, monthIdx, day));
+        }
+
+        function getPastHijriMonth(year, monthIdx) {
+            return monthIdx === 0 ? { year: year - 1, month: 11 } : { year, month: monthIdx - 1 };
+        }
 
         const GREG_MONTHS = [
             "January", "February", "March", "April", "May", "June",
@@ -179,6 +223,23 @@
             return `${h.day} ${h.monthName} ${h.year} AH`;
         }
 
+        function formatHijriDateKanz(dateInput = new Date()) {
+            const h = getHijriParts(dateInput);
+            return `${toKanzDigits(h.day)} ${h.arabicMonth} ${toKanzDigits(h.year)} هـ`;
+        }
+
+        function getPaymentMonthsRangeKanz(monthsArr, hijriYear) {
+            const sorted = [...new Set((monthsArr || []).map(Number).filter(n => !isNaN(n)))].sort((a, b) => a - b);
+            const yrKanz = toKanzDigits(hijriYear || defaultHijriYear);
+            if (!sorted.length) return '';
+            if (sorted.length === 1) {
+                return `${HIJRI_MONTHS_AR[sorted[0]] || ''} ${yrKanz} هـ`;
+            }
+            const first = HIJRI_MONTHS_AR[sorted[0]] || '';
+            const last = HIJRI_MONTHS_AR[sorted[sorted.length - 1]] || '';
+            return `${first} تا ${last} ${yrKanz} هـ`;
+        }
+
         function formatGregDate(dateInput = new Date()) {
             const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
             if (isNaN(d.getTime())) return '';
@@ -232,7 +293,12 @@
             autoMessageTemplate: 'Assalamu Alaikum {name},\n\nYour Ashara Niyaaz contribution has been CONFIRMED.\n\n• Month(s): {month} {year} AH\n• Amount: {amount}\n• Method: {method}\n• Ref/UTR: {ref}\n• Hijri Date: {hijriDate}\n\nJazakAllah Khair for your generous contribution!',
             emailjsServiceId: '',
             emailjsTemplateId: '',
-            emailjsPublicKey: ''
+            emailjsPublicKey: '',
+            autoWaEnabled: false,
+            waProvider: 'webhook',
+            waWebhookUrl: '',
+            waMetaPhoneId: '',
+            waMetaToken: ''
         };
 
         const DEFAULT_BROADCAST_PRESETS = [
@@ -281,6 +347,7 @@
             loginRole: 'contributor',
             contributorTab: 'tracker',
             adminTab: 'overview',
+            overviewUnpaidTab: 'current',
             approvalsFilter: 'pending',
             adminSearch: '',
             selectedHijriYear: defaultHijriYear,
@@ -288,6 +355,8 @@
             selectedPayMethod: 'GPay',
             upiLaunched: null,
             calendarMode: 'hijri',
+            calendarHijriMonth: todayHijri.month,
+            calendarHijriYear: todayHijri.year,
             calendarGregMonth: todayDate.getMonth(),
             calendarGregYear: todayDate.getFullYear(),
             settings: { ...DEFAULT_SETTINGS, ...(cached?.settings || {}) },
@@ -467,6 +536,98 @@
                 showToast(`Test email sent to ${adminEmail}! Check your inbox.`, 'success');
             } else {
                 showToast(`Email test failed: ${res.error || 'Check your EmailJS keys & template.'}`, 'error');
+            }
+        }
+
+        async function sendBackgroundWhatsApp({ phone, name, message, meta = {} }) {
+            if (!state.settings.autoWaEnabled) {
+                return { ok: false, reason: 'disabled' };
+            }
+            const cleanPhone = sanitizePhone(phone);
+            if (!cleanPhone) {
+                return { ok: false, reason: 'no_phone' };
+            }
+            const provider = state.settings.waProvider || 'webhook';
+
+            try {
+                if (provider === 'meta') {
+                    const phoneId = (state.settings.waMetaPhoneId || '').trim();
+                    const token = (state.settings.waMetaToken || '').trim();
+                    if (!phoneId || !token) return { ok: false, reason: 'not_configured' };
+                    const resp = await fetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(phoneId)}/messages`, {
+                        method: 'POST',
+                        headers: {
+                            'Authorization': `Bearer ${token}`,
+                            'Content-Type': 'application/json'
+                        },
+                        body: JSON.stringify({
+                            messaging_product: 'whatsapp',
+                            to: cleanPhone,
+                            type: 'text',
+                            text: { body: message }
+                        })
+                    });
+                    if (resp.ok) return { ok: true, provider: 'Meta Cloud API' };
+                    const errTxt = await resp.text().catch(() => '');
+                    return { ok: false, reason: 'api_error', error: errTxt || `HTTP ${resp.status}` };
+                } else {
+                    const webhookUrl = (state.settings.waWebhookUrl || '').trim();
+                    const token = (state.settings.waMetaToken || '').trim();
+                    if (!webhookUrl) return { ok: false, reason: 'not_configured' };
+                    const headers = { 'Content-Type': 'application/json' };
+                    if (token) headers['Authorization'] = `Bearer ${token}`;
+                    const resp = await fetch(webhookUrl, {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify({
+                            phone: cleanPhone,
+                            to: cleanPhone,
+                            name: name || 'Contributor',
+                            message,
+                            body: message,
+                            token: token || undefined,
+                            ...meta
+                        })
+                    });
+                    if (resp.ok) return { ok: true, provider: 'WhatsApp Automation Webhook' };
+                    const errTxt = await resp.text().catch(() => '');
+                    return { ok: false, reason: 'api_error', error: errTxt || `HTTP ${resp.status}` };
+                }
+            } catch (e) {
+                return { ok: false, reason: 'network_error', error: e.message };
+            }
+        }
+
+        async function testBackgroundWhatsApp() {
+            const adminPhone = (document.getElementById('set-phone')?.value || state.settings.adminPhone || '').trim();
+            const enabled = document.getElementById('set-wa-auto')?.checked ?? state.settings.autoWaEnabled;
+            const provider = document.getElementById('set-wa-provider')?.value || state.settings.waProvider || 'webhook';
+            const webhookUrl = (document.getElementById('set-wa-webhook')?.value || state.settings.waWebhookUrl || '').trim();
+            const phoneId = (document.getElementById('set-wa-phoneid')?.value || state.settings.waMetaPhoneId || '').trim();
+            const token = (document.getElementById('set-wa-token')?.value || state.settings.waMetaToken || '').trim();
+
+            if (!adminPhone) {
+                showToast('Please enter your Admin WhatsApp Number first.', 'error');
+                return;
+            }
+            state.settings.autoWaEnabled = true;
+            state.settings.waProvider = provider;
+            state.settings.waWebhookUrl = webhookUrl;
+            state.settings.waMetaPhoneId = phoneId;
+            state.settings.waMetaToken = token;
+
+            showToast('Sending background WhatsApp test...', 'info');
+            const res = await sendBackgroundWhatsApp({
+                phone: adminPhone,
+                name: 'Ashara Niyaaz Admin',
+                message: `Assalamu Alaikum Admin,\n\nYour background WhatsApp automation for Ashara Niyaaz is active!\nHijri Date: ${formatHijriDateKanz()} (${formatHijriDate()})\nGregorian Date: ${formatGregDate()}`
+            });
+            state.settings.autoWaEnabled = enabled;
+
+            if (res.ok) {
+                showToast(`Background WhatsApp test sent to ${adminPhone}!`, 'success');
+            } else {
+                showToast(`WhatsApp API test failed: ${res.error || 'Check your Webhook URL / Meta API keys.'}`, 'error');
             }
         }
 
@@ -983,7 +1144,7 @@
         function generateReceiptPNGDataUrl(payment, mode = 'auto') {
             const canvas = document.createElement('canvas');
             canvas.width = 760;
-            canvas.height = 960;
+            canvas.height = 1040;
             const ctx = canvas.getContext('2d');
 
             const isConfirmed = mode === 'official' || (mode === 'auto' && payment.status === 'approved');
@@ -996,7 +1157,7 @@
             ctx.fillStyle = '#f8fafc';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-            drawRoundRect(ctx, 32, 32, 696, 896, 26);
+            drawRoundRect(ctx, 32, 32, 696, 976, 26);
             ctx.fillStyle = '#ffffff';
             ctx.fill();
             ctx.strokeStyle = '#e2e8f0';
@@ -1004,29 +1165,29 @@
             ctx.stroke();
 
             ctx.save();
-            drawRoundRect(ctx, 32, 32, 696, 195, 26);
+            drawRoundRect(ctx, 32, 32, 696, 200, 26);
             ctx.clip();
             ctx.fillStyle = headerBg;
-            ctx.fillRect(32, 32, 696, 195);
+            ctx.fillRect(32, 32, 696, 200);
             ctx.restore();
 
             ctx.fillStyle = '#fde68a';
             ctx.font = 'bold 18px "Kanz-al-Marjaan", "Amiri", Georgia, serif';
             ctx.textAlign = 'center';
-            ctx.fillText('ASHARA NIYAAZ CONTRIBUTION TRACKER', 380, 88);
+            ctx.fillText('ASHARA NIYAAZ CONTRIBUTION TRACKER', 380, 82);
 
             ctx.fillStyle = '#ffffff';
             ctx.font = 'bold 31px "Kanz-al-Marjaan", "Amiri", Georgia, serif';
-            ctx.fillText(statusTitle, 380, 134);
+            ctx.fillText(statusTitle, 380, 128);
 
-            drawRoundRect(ctx, 200, 158, 360, 42, 21);
+            drawRoundRect(ctx, 200, 152, 360, 42, 21);
             ctx.fillStyle = badgeBg;
             ctx.fill();
             ctx.fillStyle = badgeText;
             ctx.font = 'bold 15px Inter, sans-serif';
-            ctx.fillText(statusBadge, 380, 185);
+            ctx.fillText(statusBadge, 380, 179);
 
-            drawRoundRect(ctx, 72, 256, 616, 128, 18);
+            drawRoundRect(ctx, 72, 256, 616, 124, 18);
             ctx.fillStyle = '#f0fdf4';
             ctx.fill();
             ctx.strokeStyle = '#bbf7d0';
@@ -1035,37 +1196,43 @@
 
             ctx.fillStyle = '#047857';
             ctx.font = '600 15px Inter, sans-serif';
-            ctx.fillText('TOTAL CONTRIBUTION AMOUNT', 380, 294);
+            ctx.fillText('TOTAL CONTRIBUTION AMOUNT', 380, 292);
             ctx.fillStyle = '#064e3b';
             ctx.font = '800 46px Inter, sans-serif';
-            ctx.fillText(formatCurrency(payment.amount), 380, 354);
+            ctx.fillText(formatCurrency(payment.amount), 380, 352);
 
             const monthsList = Array.isArray(payment.months) && payment.months.length ? payment.months : (payment.month !== undefined ? [payment.month] : []);
             const isMultiMonth = monthsList.length > 1;
+            const payDt = payment.paymentDate || payment.createdAt || Date.now();
+            const kanzHijriDate = payment.hijriDateKanz || formatHijriDateKanz(payDt);
+            const kanzMonths = getPaymentMonthsRangeKanz(monthsList, payment.hijriYear || payment.year || defaultHijriYear);
+
             const rows = [
                 ['Receipt ID', (payment.id || '').toUpperCase().slice(0, 16)],
                 ['Contributor', payment.contributorName || 'Member'],
                 [isMultiMonth ? 'Months (From – To)' : 'Hijri Month', getPaymentMonthsLabel(payment)],
-                ['Bohra Hijri Date', payment.hijriDate || formatHijriDate(payment.paymentDate || Date.now())],
-                ['Gregorian Date', formatGregDate(payment.paymentDate || payment.createdAt || Date.now())],
+                ['Hijri Month (Kanz)', kanzMonths],
+                ['Kanz al-Marjaan Date', kanzHijriDate],
+                ['Hijri Date (Bohra)', payment.hijriDate || formatHijriDate(payDt)],
+                ['Gregorian Date', formatGregDate(payDt)],
                 ['Payment Method', payment.method || 'UPI'],
                 ['Ref / UTR No.', payment.reference || 'N/A'],
                 ['Received By', state.settings.payeeName || 'Ashara Niyaaz Admin']
             ];
 
-            let y = 432;
+            let y = 424;
             ctx.textAlign = 'left';
             rows.forEach(([label, val], idx) => {
                 if (idx > 0) {
                     ctx.strokeStyle = '#f1f5f9';
                     ctx.lineWidth = 1.5;
                     ctx.beginPath();
-                    ctx.moveTo(72, y - 28);
-                    ctx.lineTo(688, y - 28);
+                    ctx.moveTo(72, y - 26);
+                    ctx.lineTo(688, y - 26);
                     ctx.stroke();
                 }
                 ctx.fillStyle = '#64748b';
-                ctx.font = '500 17px Inter, sans-serif';
+                ctx.font = '500 16px Inter, sans-serif';
                 ctx.fillText(label, 80, y);
 
                 ctx.textAlign = 'right';
@@ -1074,16 +1241,16 @@
                 ctx.font = valStr.length > 34 ? '700 14px "Kanz-al-Marjaan", "Amiri", Inter, sans-serif' : '700 17px "Kanz-al-Marjaan", "Amiri", Inter, sans-serif';
                 ctx.fillText(valStr.length > 52 ? valStr.slice(0, 51) + '…' : valStr, 680, y);
                 ctx.textAlign = 'left';
-                y += 50;
+                y += 48;
             });
 
             ctx.textAlign = 'center';
             ctx.fillStyle = '#059669';
             ctx.font = '600 17px "Kanz-al-Marjaan", "Amiri", Georgia, serif';
-            ctx.fillText(isConfirmed ? 'JazakAllah Khair for your generous contribution.' : 'This is a temporary submission slip awaiting Admin verification.', 380, 862);
+            ctx.fillText(isConfirmed ? 'JazakAllah Khair for your generous contribution.' : 'This is a temporary submission slip awaiting Admin verification.', 380, 938);
             ctx.fillStyle = '#94a3b8';
             ctx.font = '500 13px Inter, sans-serif';
-            ctx.fillText(`© ${new Date().getFullYear()} Ashara Niyaaz • Digitally Generated`, 380, 895);
+            ctx.fillText(`© ${new Date().getFullYear()} Ashara Niyaaz • Digitally Generated`, 380, 972);
 
             return canvas.toDataURL('image/png');
         }
@@ -1580,6 +1747,7 @@
                 status: 'pending',
                 paymentDate: toISODate(new Date(now)),
                 hijriDate: formatHijriDate(new Date(now)),
+                hijriDateKanz: formatHijriDateKanz(new Date(now)),
                 createdAt: now
             };
 
@@ -1732,7 +1900,34 @@
                 }
             }
 
-            openAdminPaymentConfirmedModal(payment.id, emailStatus);
+            let waStatus = null;
+            if (state.settings.autoWaEnabled) {
+                if (contributor?.phone) {
+                    const waRes = await sendBackgroundWhatsApp({
+                        phone: contributor.phone,
+                        name: contributor.name,
+                        message: msg,
+                        meta: {
+                            type: 'payment_confirmed',
+                            paymentId: payment.id,
+                            amount: payment.amount,
+                            months: getPaymentMonthsLabel(payment),
+                            hijriDateKanz: payment.hijriDateKanz || formatHijriDateKanz(payment.paymentDate || Date.now()),
+                            gregorianDate: formatGregDate(payment.paymentDate || Date.now())
+                        }
+                    });
+                    if (waRes.ok) {
+                        waStatus = { type: 'sent', text: `WhatsApp message sent automatically in background to ${contributor.phone} (without opening WhatsApp)` };
+                        showToast(`Background WhatsApp sent to ${contributor.name}!`, 'success');
+                    } else {
+                        waStatus = { type: 'error', text: `Background WhatsApp failed (${waRes.error || 'check WhatsApp API settings in Settings'}).` };
+                    }
+                } else {
+                    waStatus = { type: 'info', text: 'No WhatsApp number saved for this contributor.' };
+                }
+            }
+
+            openAdminPaymentConfirmedModal(payment.id, emailStatus, waStatus);
         }
 
         async function approvePayment(paymentId) {
@@ -1794,8 +1989,8 @@
             if (!p) return;
             openConfirmModal(
                 'Delete Payment Record?',
-                `Permanently remove ${formatCurrency(p.amount)} (${getPaymentMonthsLabel(p)}) for ${p.contributorName}?`,
-                'Delete Record',
+                `Delete payment of ${formatCurrency(p.amount)} for ${p.contributorName} (${getPaymentMonthsLabel(p)})?`,
+                'Delete Payment',
                 async () => {
                     state.payments = state.payments.filter(x => x.id !== paymentId);
                     await deleteDocCloud('payments', paymentId);
@@ -1805,7 +2000,7 @@
             );
         }
 
-        function openAdminPaymentConfirmedModal(paymentId, emailStatus = null) {
+        function openAdminPaymentConfirmedModal(paymentId, emailStatus = null, waStatus = null) {
             const p = state.payments.find(x => x.id === paymentId);
             if (!p) return;
             const c = state.contributors.find(x => x.id === p.contributorId);
@@ -1816,13 +2011,24 @@
             const pngUrl = generateReceiptPNGDataUrl(p, 'official');
 
             const emailBanner = emailStatus ? `
-                <div class="mb-3 px-3 py-2 rounded-xl border text-[11px] font-semibold flex items-center gap-2 ${
+                <div class="mb-2.5 px-3 py-2 rounded-xl border text-[11px] font-semibold flex items-center gap-2 ${
                     emailStatus.type === 'sent' ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                     : emailStatus.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-700'
                     : 'bg-slate-50 border-slate-200 text-slate-600'
                 }">
                     <i class="fa-solid ${emailStatus.type === 'sent' ? 'fa-envelope-circle-check text-emerald-600' : emailStatus.type === 'error' ? 'fa-triangle-exclamation text-rose-500' : 'fa-circle-info text-slate-400'}"></i>
                     <span>${escapeHtml(emailStatus.text)}</span>
+                </div>
+            ` : '';
+
+            const waBanner = waStatus ? `
+                <div class="mb-3 px-3 py-2 rounded-xl border text-[11px] font-semibold flex items-center gap-2 ${
+                    waStatus.type === 'sent' ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : waStatus.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-700'
+                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                }">
+                    <i class="fa-brands fa-whatsapp text-sm ${waStatus.type === 'sent' ? 'text-emerald-600' : waStatus.type === 'error' ? 'text-rose-500' : 'text-slate-400'}"></i>
+                    <span>${escapeHtml(waStatus.text)}</span>
                 </div>
             ` : '';
 
@@ -1840,6 +2046,7 @@
                     </div>
 
                     ${emailBanner}
+                    ${waBanner}
 
                     <div class="bg-slate-100 rounded-2xl p-2 mb-3 border border-slate-200 max-h-64 overflow-y-auto">
                         <img src="${pngUrl}" alt="Official Receipt PNG" class="w-full rounded-xl" />
@@ -2075,6 +2282,7 @@
                 status,
                 paymentDate: dateVal,
                 hijriDate: formatHijriDate(dateVal),
+                hijriDateKanz: formatHijriDateKanz(dateVal),
                 createdAt: now,
                 ...(status === 'approved' ? { approvedAt: now } : {})
             };
@@ -2189,35 +2397,129 @@
             render();
         }
 
+        function toggleOverviewUnpaidTab(tab) {
+            state.overviewUnpaidTab = tab;
+            render();
+        }
+
+        async function sendUnpaidMonthAlerts(period = 'current') {
+            const targetPeriod = period === 'past'
+                ? getPastHijriMonth(todayHijri.year, todayHijri.month)
+                : { year: todayHijri.year, month: todayHijri.month };
+            const unpaidList = state.contributors.filter(
+                c => getMonthPaymentStatus(c.id, targetPeriod.year, targetPeriod.month).status === 'unpaid'
+            );
+            if (!unpaidList.length) {
+                showToast('All contributors have already logged money for this month!', 'success');
+                return;
+            }
+            const monthName = HIJRI_MONTHS[targetPeriod.month];
+            const monthAr = HIJRI_MONTHS_AR[targetPeriod.month];
+            const yrKanz = toKanzDigits(targetPeriod.year);
+            const label = period === 'past' ? 'Past Month' : 'Present Month';
+
+            let waSentCount = 0;
+            for (const c of unpaidList) {
+                const title = `Niyaaz Payment Reminder — ${monthName} ${targetPeriod.year} AH`;
+                const message = `Assalamu Alaikum ${c.name},\n\nThis is a friendly reminder that your Ashara Niyaaz contribution (${formatCurrency(c.monthlyAmount || state.settings.defaultAmount || 500)}) for ${monthName} ${targetPeriod.year} AH (${monthAr} ${yrKanz} هـ) has not been logged yet.\n\nPlease pay via GPay, UPI, or QR code in your contributor portal.\n\nJazakAllah Khair!`;
+                const notif = {
+                    id: uid('notif'),
+                    targetId: c.id,
+                    title,
+                    message,
+                    type: 'announcement',
+                    read: false,
+                    createdAt: Date.now()
+                };
+                state.notifications.unshift(notif);
+                state.seenNotificationIds.add(notif.id);
+                await saveDocCloud('notifications', notif.id, notif);
+
+                if (state.settings.autoWaEnabled && c.phone) {
+                    const waRes = await sendBackgroundWhatsApp({
+                        phone: c.phone,
+                        name: c.name,
+                        message,
+                        meta: { type: 'unpaid_reminder', period, hijriMonth: monthName, hijriYear: targetPeriod.year }
+                    });
+                    if (waRes.ok) waSentCount++;
+                }
+            }
+
+            const waNote = waSentCount ? ` + ${waSentCount} auto-WhatsApp sent` : '';
+            showToast(`Alert sent to ${unpaidList.length} unpaid contributor(s) for ${label} (${monthName})${waNote}!`, 'success');
+            render();
+        }
+
+        async function sendSingleUnpaidAlert(contributorId, period = 'current') {
+            const c = state.contributors.find(x => x.id === contributorId);
+            if (!c) return;
+            const targetPeriod = period === 'past'
+                ? getPastHijriMonth(todayHijri.year, todayHijri.month)
+                : { year: todayHijri.year, month: todayHijri.month };
+            const monthName = HIJRI_MONTHS[targetPeriod.month];
+            const monthAr = HIJRI_MONTHS_AR[targetPeriod.month];
+            const yrKanz = toKanzDigits(targetPeriod.year);
+
+            const title = `Niyaaz Payment Reminder — ${monthName} ${targetPeriod.year} AH`;
+            const message = `Assalamu Alaikum ${c.name},\n\nFriendly reminder to submit your Ashara Niyaaz contribution (${formatCurrency(c.monthlyAmount || state.settings.defaultAmount || 500)}) for ${monthName} ${targetPeriod.year} AH (${monthAr} ${yrKanz} هـ).\n\nJazakAllah Khair!`;
+            const notif = {
+                id: uid('notif'),
+                targetId: c.id,
+                title,
+                message,
+                type: 'announcement',
+                read: false,
+                createdAt: Date.now()
+            };
+            state.notifications.unshift(notif);
+            state.seenNotificationIds.add(notif.id);
+            await saveDocCloud('notifications', notif.id, notif);
+
+            let waInfo = '';
+            if (state.settings.autoWaEnabled && c.phone) {
+                const waRes = await sendBackgroundWhatsApp({ phone: c.phone, name: c.name, message });
+                if (waRes.ok) waInfo = ' & background WhatsApp sent';
+            }
+            showToast(`Alert sent to ${c.name}${waInfo}!`, 'success');
+            render();
+        }
+
         function handleQrUpload(e) {
             const file = e.target.files?.[0];
             if (!file) return;
             const reader = new FileReader();
-            reader.onload = (ev) => {
+            reader.onload = () => {
                 const img = new Image();
                 img.onload = async () => {
-                    const canvas = document.createElement('canvas');
                     const maxDim = 420;
-                    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-                    canvas.width = Math.round(img.width * scale);
-                    canvas.height = Math.round(img.height * scale);
+                    let w = img.width;
+                    let h = img.height;
+                    if (w > maxDim || h > maxDim) {
+                        const ratio = Math.min(maxDim / w, maxDim / h);
+                        w = Math.round(w * ratio);
+                        h = Math.round(h * ratio);
+                    }
+                    const canvas = document.createElement('canvas');
+                    canvas.width = w;
+                    canvas.height = h;
                     const ctx = canvas.getContext('2d');
-                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-                    const compressed = canvas.toDataURL('image/jpeg', 0.82);
-                    state.settings.customQrDataUrl = compressed;
-                    await saveDocCloud('config', 'admin', { ...state.settings, username: state.settings.adminUsername, password: state.settings.adminPassword });
-                    showToast('Custom QR Code uploaded & synced to all contributors!', 'success');
+                    ctx.drawImage(img, 0, 0, w, h);
+                    const dataUrl = canvas.toDataURL('image/png', 0.9);
+                    state.settings.customQrDataUrl = dataUrl;
+                    await saveDocCloud('config', 'admin', { customQrDataUrl: dataUrl });
+                    showToast('Custom Payment QR uploaded & synced to all contributors!', 'success');
                     render();
                 };
-                img.src = ev.target.result;
+                img.src = reader.result;
             };
             reader.readAsDataURL(file);
         }
 
         async function clearCustomQr() {
             state.settings.customQrDataUrl = '';
-            await saveDocCloud('config', 'admin', { ...state.settings, username: state.settings.adminUsername, password: state.settings.adminPassword });
-            showToast('Switched back to Auto-Generated UPI QR.', 'info');
+            await saveDocCloud('config', 'admin', { customQrDataUrl: '' });
+            showToast('Switched back to auto-generated UPI QR Code.', 'info');
             render();
         }
 
@@ -2238,7 +2540,12 @@
                 autoMessageTemplate: document.getElementById('set-template').value.trim() || DEFAULT_SETTINGS.autoMessageTemplate,
                 emailjsServiceId: document.getElementById('set-ejs-service').value.trim(),
                 emailjsTemplateId: document.getElementById('set-ejs-template').value.trim(),
-                emailjsPublicKey: document.getElementById('set-ejs-key').value.trim()
+                emailjsPublicKey: document.getElementById('set-ejs-key').value.trim(),
+                autoWaEnabled: document.getElementById('set-wa-auto')?.checked ?? false,
+                waProvider: document.getElementById('set-wa-provider')?.value || 'webhook',
+                waWebhookUrl: (document.getElementById('set-wa-webhook')?.value || '').trim(),
+                waMetaPhoneId: (document.getElementById('set-wa-phoneid')?.value || '').trim(),
+                waMetaToken: (document.getElementById('set-wa-token')?.value || '').trim()
             };
             await saveDocCloud('config', 'admin', {
                 ...state.settings,
@@ -2250,10 +2557,26 @@
         }
 
         // =========================================================================
-        // 11. FULL REGULAR CALENDAR (DEFAULT HIJRI + DUAL + GREGORIAN)
+        // 11. FULL REGULAR CALENDAR (MAIN BOHRA HIJRI CALENDAR + DUAL + GREGORIAN)
         // =========================================================================
         function setCalendarMode(mode) {
             state.calendarMode = mode;
+            render();
+        }
+
+        function shiftHijriCalendarMonth(delta) {
+            let m = state.calendarHijriMonth + delta;
+            let y = state.calendarHijriYear;
+            if (m < 0) { m = 11; y -= 1; }
+            if (m > 11) { m = 0; y += 1; }
+            state.calendarHijriMonth = m;
+            state.calendarHijriYear = y;
+            render();
+        }
+
+        function setHijriCalendarMonthYear(m, y) {
+            state.calendarHijriMonth = Number(m);
+            state.calendarHijriYear = Number(y);
             render();
         }
 
@@ -2274,12 +2597,129 @@
         }
 
         function renderFullCalendarView() {
+            const todayISO = toISODate(new Date());
+            const paymentsByDate = {};
+            state.payments.forEach(p => {
+                if (state.session?.role === 'contributor' && p.contributorId !== state.session.userId) return;
+                const key = p.paymentDate || toISODate(new Date(p.createdAt || Date.now()));
+                if (!paymentsByDate[key]) paymentsByDate[key] = [];
+                paymentsByDate[key].push(p);
+            });
+
+            // Primary Bohra (Misri / Fatemi) Hijri Calendar View
+            if (state.calendarMode === 'hijri' || state.calendarMode === 'dual') {
+                const hMonth = state.calendarHijriMonth;
+                const hYear = state.calendarHijriYear;
+                const daysInHijriMonth = getMisriMonthLength(hYear, hMonth);
+                const firstGreg = hijriToGregorianDate(hYear, hMonth, 1);
+                const lastGreg = hijriToGregorianDate(hYear, hMonth, daysInHijriMonth);
+                const startWeekday = firstGreg.getDay();
+
+                const gregSpan = firstGreg.getMonth() === lastGreg.getMonth()
+                    ? `${GREG_MONTHS[firstGreg.getMonth()]} ${firstGreg.getFullYear()}`
+                    : `${GREG_MONTHS[firstGreg.getMonth()]} – ${GREG_MONTHS[lastGreg.getMonth()]} ${lastGreg.getFullYear()}`;
+
+                let cells = '';
+                for (let i = 0; i < startWeekday; i++) {
+                    cells += `<div class="h-16 sm:h-20 bg-slate-50/60 rounded-xl border border-slate-100"></div>`;
+                }
+
+                for (let hDay = 1; hDay <= daysInHijriMonth; hDay++) {
+                    const gDt = hijriToGregorianDate(hYear, hMonth, hDay);
+                    const iso = toISODate(gDt);
+                    const isToday = iso === todayISO;
+                    const isDueWindow = hDay >= 1 && hDay <= 5;
+                    const dayPays = paymentsByDate[iso] || [];
+                    const kanzDay = toKanzDigits(hDay);
+
+                    cells += `
+                        <div class="h-16 sm:h-20 p-1.5 rounded-xl border flex flex-col justify-between transition ${
+                            isToday ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
+                            : isDueWindow ? 'bg-amber-50/80 border-amber-300 text-slate-900'
+                            : 'bg-white border-slate-200 text-slate-800'
+                        }">
+                            <div class="flex items-start justify-between gap-0.5">
+                                <div class="flex items-baseline gap-1">
+                                    <span class="text-sm sm:text-base font-bold leading-none font-kanz">${kanzDay}</span>
+                                    <span class="text-[9px] font-semibold opacity-65">${hDay}</span>
+                                </div>
+                                ${dayPays.length ? `<span class="w-2 h-2 rounded-full ${isToday ? 'bg-amber-300' : 'bg-emerald-500'}" title="${dayPays.length} payment(s)"></span>` : ''}
+                            </div>
+                            <div class="text-[9px] sm:text-[10px] leading-tight truncate ${isToday ? 'text-emerald-100' : 'text-slate-400'}">
+                                ${gDt.getDate()} ${GREG_MONTHS[gDt.getMonth()].slice(0, 3)}
+                            </div>
+                        </div>
+                    `;
+                }
+
+                const hYearOptions = [];
+                for (let y = hYear - 3; y <= hYear + 5; y++) {
+                    hYearOptions.push(`<option value="${y}" ${y === hYear ? 'selected' : ''}>${y} AH (${toKanzDigits(y)})</option>`);
+                }
+
+                return `
+                    <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-5">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                            <div>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <h2 class="text-lg sm:text-xl font-bold text-emerald-900 font-kanz">${HIJRI_MONTHS[hMonth]} ${hYear} AH</h2>
+                                    <span class="text-base sm:text-xl text-emerald-700 font-kanz font-bold" dir="rtl">${HIJRI_MONTHS_AR[hMonth]} ${toKanzDigits(hYear)} هـ</span>
+                                </div>
+                                <p class="text-xs text-slate-500 mt-0.5">
+                                    Main Bohra (Misri) Calendar • ${gregSpan} • Monthly Niyaaz Due: <strong>١–٥ (1st–5th)</strong>
+                                </p>
+                                <p class="text-xs text-emerald-800 font-semibold mt-0.5">
+                                    Today: <span class="font-kanz text-sm">${escapeHtml(formatHijriDateKanz())}</span> • ${escapeHtml(formatHijriDate())} (${escapeHtml(formatGregDate())})
+                                </p>
+                            </div>
+                            <div class="inline-flex bg-slate-100 p-1 rounded-xl self-start">
+                                ${[
+                                    ['hijri', 'Bohra Hijri'],
+                                    ['dual', 'Dual'],
+                                    ['gregorian', 'Gregorian']
+                                ].map(([m, label]) => `
+                                    <button onclick="setCalendarMode('${m}')" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition ${state.calendarMode === m ? 'bg-emerald-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}">${label}</button>
+                                `).join('')}
+                            </div>
+                        </div>
+
+                        <div class="flex items-center justify-between gap-2 mb-4">
+                            <button onclick="shiftHijriCalendarMonth(-1)" class="w-9 h-9 rounded-xl border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-slate-700">
+                                <i class="fa-solid fa-chevron-left text-xs"></i>
+                            </button>
+                            <div class="flex items-center gap-2">
+                                <select onchange="setHijriCalendarMonthYear(this.value, ${hYear})" class="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold bg-white outline-none font-kanz">
+                                    ${HIJRI_MONTHS.map((m, i) => `<option value="${i}" ${i === hMonth ? 'selected' : ''}>${toKanzDigits(i + 1)}. ${m} (${HIJRI_MONTHS_AR[i]})</option>`).join('')}
+                                </select>
+                                <select onchange="setHijriCalendarMonthYear(${hMonth}, this.value)" class="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold bg-white outline-none">
+                                    ${hYearOptions.join('')}
+                                </select>
+                            </div>
+                            <button onclick="shiftHijriCalendarMonth(1)" class="w-9 h-9 rounded-xl border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-slate-700">
+                                <i class="fa-solid fa-chevron-right text-xs"></i>
+                            </button>
+                        </div>
+
+                        <div class="grid grid-cols-7 gap-1.5 mb-1.5 text-center">
+                            ${WEEKDAYS.map(w => `<div class="text-[10px] font-bold uppercase text-slate-400 py-1">${w}</div>`).join('')}
+                        </div>
+                        <div class="grid grid-cols-7 gap-1.5">${cells}</div>
+
+                        <div class="flex flex-wrap items-center gap-4 mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-500">
+                            <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-emerald-700 inline-block"></span> Today</span>
+                            <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-amber-100 border border-amber-300 inline-block"></span> ١–٥ (1st–5th) Monthly Payment Window</span>
+                            <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span> Payment Logged</span>
+                        </div>
+                    </div>
+                `;
+            }
+
+            // Gregorian Month View
             const gMonth = state.calendarGregMonth;
             const gYear = state.calendarGregYear;
             const firstDay = new Date(gYear, gMonth, 1);
             const daysInMonth = new Date(gYear, gMonth + 1, 0).getDate();
             const startWeekday = firstDay.getDay();
-            const todayISO = toISODate(new Date());
 
             const firstHijri = getHijriParts(firstDay);
             const lastHijri = getHijriParts(new Date(gYear, gMonth, daysInMonth));
@@ -2289,14 +2729,6 @@
             const hijriArabicHeader = firstHijri.month === lastHijri.month
                 ? firstHijri.arabicMonth
                 : `${firstHijri.arabicMonth} – ${lastHijri.arabicMonth}`;
-
-            const paymentsByDate = {};
-            state.payments.forEach(p => {
-                if (state.session?.role === 'contributor' && p.contributorId !== state.session.userId) return;
-                const key = p.paymentDate || toISODate(new Date(p.createdAt || Date.now()));
-                if (!paymentsByDate[key]) paymentsByDate[key] = [];
-                paymentsByDate[key].push(p);
-            });
 
             let cells = '';
             for (let i = 0; i < startWeekday; i++) {
@@ -2311,19 +2743,6 @@
                 const isDueWindow = h.day >= 1 && h.day <= 5;
                 const dayPays = paymentsByDate[iso] || [];
 
-                let mainNum = '';
-                let subNum = '';
-                if (state.calendarMode === 'hijri') {
-                    mainNum = `${h.day}`;
-                    subNum = `${day} ${GREG_MONTHS[gMonth].slice(0, 3)}`;
-                } else if (state.calendarMode === 'gregorian') {
-                    mainNum = `${day}`;
-                    subNum = `${h.day} ${h.monthName.slice(0, 3)}`;
-                } else {
-                    mainNum = `${h.day} H`;
-                    subNum = `${day} G`;
-                }
-
                 cells += `
                     <div class="h-16 sm:h-20 p-1.5 rounded-xl border flex flex-col justify-between transition ${
                         isToday ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
@@ -2331,11 +2750,11 @@
                         : 'bg-white border-slate-200 text-slate-800'
                     }">
                         <div class="flex items-start justify-between">
-                            <span class="text-xs sm:text-sm font-bold leading-none">${mainNum}</span>
+                            <span class="text-xs sm:text-sm font-bold leading-none">${day}</span>
                             ${dayPays.length ? `<span class="w-2 h-2 rounded-full ${isToday ? 'bg-amber-300' : 'bg-emerald-500'}" title="${dayPays.length} payment(s)"></span>` : ''}
                         </div>
-                        <div class="text-[9px] sm:text-[10px] leading-tight truncate ${isToday ? 'text-emerald-100' : 'text-slate-400'}">
-                            ${subNum}
+                        <div class="text-[10px] leading-tight truncate font-kanz ${isToday ? 'text-emerald-100' : 'text-emerald-700'}">
+                            ${toKanzDigits(h.day)} ${h.arabicMonth.split(' ')[0]}
                         </div>
                     </div>
                 `;
@@ -2351,10 +2770,10 @@
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
                         <div>
                             <div class="flex flex-wrap items-center gap-2">
-                                <h2 class="text-lg sm:text-xl font-bold text-emerald-900 font-kanz">${hijriHeader}</h2>
+                                <h2 class="text-lg sm:text-xl font-bold text-emerald-900">${GREG_MONTHS[gMonth]} ${gYear}</h2>
                                 <span class="text-base sm:text-lg text-emerald-700 font-kanz" dir="rtl">${hijriArabicHeader}</span>
                             </div>
-                            <p class="text-xs text-slate-500">Bohra (Misri) Calendar • ${GREG_MONTHS[gMonth]} ${gYear} • Today: <span class="font-kanz font-bold text-emerald-800">${formatHijriDate()}</span></p>
+                            <p class="text-xs text-slate-500">${hijriHeader} • Today: <span class="font-kanz font-bold text-emerald-800">${escapeHtml(formatHijriDateKanz())}</span></p>
                         </div>
                         <div class="inline-flex bg-slate-100 p-1 rounded-xl self-start">
                             ${[
@@ -2391,7 +2810,7 @@
 
                     <div class="flex flex-wrap items-center gap-4 mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-500">
                         <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-emerald-700 inline-block"></span> Today</span>
-                        <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-amber-100 border border-amber-300 inline-block"></span> 1st–5th Hijri Due Window</span>
+                        <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-amber-100 border border-amber-300 inline-block"></span> ١–٥ (1st–5th) Hijri Due Window</span>
                         <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span> Payment Logged</span>
                     </div>
                 </div>
@@ -2409,7 +2828,6 @@
                         <div class="bg-gradient-to-r from-emerald-900 to-emerald-800 px-6 py-7 text-center text-white">
                             <div class="flex justify-center mb-3">${getLogoSVG(64)}</div>
                             <h1 class="text-3xl font-bold tracking-tight font-kanz">Ashara Niyaaz</h1>
-                            <p class="text-emerald-200 text-xs mt-1 font-medium">Bohra Hijri Tracker • <span class="font-kanz text-sm">${escapeHtml(formatHijriDate())}</span></p>
                         </div>
 
                         <div class="p-6">
@@ -2497,7 +2915,7 @@
                                 <div class="text-sm font-bold leading-tight font-kanz">${mName}</div>
                                 <div class="text-xs opacity-75 font-kanz leading-snug mt-0.5" dir="rtl">${HIJRI_MONTHS_AR[idx] || ''}</div>
                             </div>
-                            <span class="text-[10px] font-semibold opacity-70">${idx + 1}</span>
+                            <span class="text-xs font-bold font-kanz opacity-80">${toKanzDigits(idx + 1)}</span>
                         </div>
                         <div class="mt-2">
                             <div class="text-sm font-extrabold">${formatCurrency(monthlyAmt)}</div>
@@ -2684,29 +3102,103 @@
             let bodyContent = '';
 
             if (state.adminTab === 'overview') {
+                const presentHijri = todayHijri;
+                const pastHijri = getPastHijriMonth(presentHijri.year, presentHijri.month);
+                const loggedThisMonth = state.contributors.filter(
+                    c => getMonthPaymentStatus(c.id, presentHijri.year, presentHijri.month).status !== 'unpaid'
+                );
+                const unpaidThisMonth = state.contributors.filter(
+                    c => getMonthPaymentStatus(c.id, presentHijri.year, presentHijri.month).status === 'unpaid'
+                );
+                const unpaidPastMonth = state.contributors.filter(
+                    c => getMonthPaymentStatus(c.id, pastHijri.year, pastHijri.month).status === 'unpaid'
+                );
+                const activeUnpaidList = state.overviewUnpaidTab === 'past' ? unpaidPastMonth : unpaidThisMonth;
+                const activePeriodKey = state.overviewUnpaidTab === 'past' ? 'past' : 'current';
+                const activePeriodName = state.overviewUnpaidTab === 'past'
+                    ? `${HIJRI_MONTHS[pastHijri.month]} ${pastHijri.year} AH`
+                    : `${HIJRI_MONTHS[presentHijri.month]} ${presentHijri.year} AH`;
+
                 bodyContent = `
                     <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-                        <h2 class="text-base font-extrabold text-slate-900">Dashboard Overview</h2>
+                        <div>
+                            <h2 class="text-base font-extrabold text-slate-900">Dashboard Overview</h2>
+                            <p class="text-xs text-emerald-800 font-semibold">
+                                Today: <span class="font-kanz text-sm">${escapeHtml(formatHijriDateKanz())}</span> • ${escapeHtml(formatHijriDate())} (${escapeHtml(formatGregDate())})
+                            </p>
+                        </div>
                         <div class="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl p-1">
                             <button onclick="changeHijriYear(-1)" class="w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-700"><i class="fa-solid fa-chevron-left text-xs"></i></button>
-                            <span class="px-2 text-xs font-extrabold text-emerald-900">${yr} AH</span>
+                            <span class="px-2 text-xs font-extrabold text-emerald-900">${yr} AH (<span class="font-kanz">${toKanzDigits(yr)}</span>)</span>
                             <button onclick="changeHijriYear(1)" class="w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-700"><i class="fa-solid fa-chevron-right text-xs"></i></button>
                         </div>
                     </div>
 
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
                         <div class="bg-white rounded-2xl border border-slate-200 p-4">
-                            <div class="text-xs font-semibold text-slate-500">Collected (${yr} AH)</div>
-                            <div class="text-2xl font-extrabold text-emerald-800 mt-1">${formatCurrency(totalCollected)}</div>
+                            <div class="text-[11px] font-semibold text-slate-500">Collected (${yr} AH)</div>
+                            <div class="text-xl sm:text-2xl font-extrabold text-emerald-800 mt-1">${formatCurrency(totalCollected)}</div>
                         </div>
-                        <div class="bg-white rounded-2xl border border-slate-200 p-4">
-                            <div class="text-xs font-semibold text-slate-500">Pending Approvals</div>
-                            <div class="text-2xl font-extrabold text-amber-600 mt-1">${pendingAll.length}</div>
+                        <div class="bg-emerald-50/70 rounded-2xl border border-emerald-200 p-4">
+                            <div class="text-[11px] font-semibold text-emerald-800">Logged This Month</div>
+                            <div class="text-xl sm:text-2xl font-extrabold text-emerald-900 mt-1">${loggedThisMonth.length} <span class="text-xs font-bold text-emerald-700">/ ${state.contributors.length}</span></div>
+                            <div class="text-[10px] text-emerald-700 font-kanz truncate mt-0.5">${HIJRI_MONTHS[presentHijri.month]}</div>
                         </div>
-                        <div class="bg-white rounded-2xl border border-slate-200 p-4">
-                            <div class="text-xs font-semibold text-slate-500">Total Contributors</div>
-                            <div class="text-2xl font-extrabold text-slate-900 mt-1">${state.contributors.length}</div>
+                        <div class="bg-rose-50/70 rounded-2xl border border-rose-200 p-4">
+                            <div class="text-[11px] font-semibold text-rose-700">Not Logged (This Mo)</div>
+                            <div class="text-xl sm:text-2xl font-extrabold text-rose-700 mt-1">${unpaidThisMonth.length}</div>
+                            <div class="text-[10px] text-rose-600 font-kanz truncate mt-0.5">${HIJRI_MONTHS[presentHijri.month]}</div>
                         </div>
+                        <div class="bg-amber-50/70 rounded-2xl border border-amber-200 p-4">
+                            <div class="text-[11px] font-semibold text-amber-800">Not Logged (Past Mo)</div>
+                            <div class="text-xl sm:text-2xl font-extrabold text-amber-700 mt-1">${unpaidPastMonth.length}</div>
+                            <div class="text-[10px] text-amber-700 font-kanz truncate mt-0.5">${HIJRI_MONTHS[pastHijri.month]}</div>
+                        </div>
+                    </div>
+
+                    <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 mb-5">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
+                            <div>
+                                <h3 class="text-sm font-extrabold text-slate-900">Unpaid Contributors — Monthly Alert Center</h3>
+                                <p class="text-[11px] text-slate-500">Every Hijri month requires payment. Send instant alerts to those who haven't logged yet.</p>
+                            </div>
+                            <div class="inline-flex bg-slate-100 p-1 rounded-xl self-start">
+                                <button onclick="toggleOverviewUnpaidTab('current')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition ${state.overviewUnpaidTab !== 'past' ? 'bg-rose-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+                                    This Month (${unpaidThisMonth.length})
+                                </button>
+                                <button onclick="toggleOverviewUnpaidTab('past')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition ${state.overviewUnpaidTab === 'past' ? 'bg-amber-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+                                    Past Month (${unpaidPastMonth.length})
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 mb-3">
+                            <span class="text-xs font-bold text-slate-700 font-kanz">${escapeHtml(activePeriodName)} — ${activeUnpaidList.length} unpaid</span>
+                            <button onclick="sendUnpaidMonthAlerts('${activePeriodKey}')" ${activeUnpaidList.length ? '' : 'disabled'} class="px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white text-xs font-bold shadow-xs">
+                                <i class="fa-solid fa-bell mr-1"></i> Send Alert to All ${activeUnpaidList.length} Unpaid
+                            </button>
+                        </div>
+
+                        ${activeUnpaidList.length ? `
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
+                                ${activeUnpaidList.map(c => `
+                                    <div class="p-2.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2 bg-white">
+                                        <div class="min-w-0">
+                                            <div class="text-xs font-bold text-slate-900 truncate">${escapeHtml(c.name)}</div>
+                                            <div class="text-[10px] text-slate-500">${formatCurrency(c.monthlyAmount || state.settings.defaultAmount || 500)}/mo ${c.phone ? '• ' + escapeHtml(c.phone) : ''}</div>
+                                        </div>
+                                        <div class="flex items-center gap-1.5 shrink-0">
+                                            <button onclick="sendSingleUnpaidAlert('${c.id}', '${activePeriodKey}')" class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold" title="Send Alert">
+                                                <i class="fa-solid fa-bell mr-0.5"></i> Alert
+                                            </button>
+                                            <button onclick="openAdminRecordPaymentModal('${c.id}', ${state.overviewUnpaidTab === 'past' ? pastHijri.month : presentHijri.month})" class="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold" title="Record Payment">
+                                                Pay
+                                            </button>
+                                        </div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        ` : `<p class="text-xs text-emerald-700 font-semibold py-3 text-center"><i class="fa-solid fa-circle-check mr-1"></i> Everyone has logged payment for ${escapeHtml(activePeriodName)}!</p>`}
                     </div>
 
                     <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 mb-5">
@@ -3083,6 +3575,43 @@
                                         <input id="set-ejs-key" type="text" value="${escapeHtml(state.settings.emailjsPublicKey)}" placeholder="EmailJS Public Key" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs" />
                                     </div>
                                 </div>
+
+                                <div class="bg-emerald-50/50 border border-emerald-200 rounded-xl p-3.5 space-y-2.5">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <span class="text-xs font-bold text-emerald-900"><i class="fa-brands fa-whatsapp text-emerald-700 mr-1"></i> Automatic WhatsApp Without Opening WhatsApp (Background API)</span>
+                                        <button type="button" onclick="testBackgroundWhatsApp()" class="px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold">
+                                            Send Test WhatsApp
+                                        </button>
+                                    </div>
+                                    <label class="flex items-center gap-2.5 text-xs font-semibold text-slate-800 cursor-pointer">
+                                        <input id="set-wa-auto" type="checkbox" ${state.settings.autoWaEnabled ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600" />
+                                        <span>Auto-send WhatsApp in background on Approval & Unpaid Reminders (no WhatsApp app pop-up)</span>
+                                    </label>
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                        <div>
+                                            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Automation Provider</label>
+                                            <select id="set-wa-provider" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs">
+                                                <option value="webhook" ${(state.settings.waProvider || 'webhook') === 'webhook' ? 'selected' : ''}>Webhook / UltraMsg / Make / Zapier / n8n</option>
+                                                <option value="meta" ${state.settings.waProvider === 'meta' ? 'selected' : ''}>Meta Official WhatsApp Cloud API</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Webhook URL (or UltraMsg Endpoint)</label>
+                                            <input id="set-wa-webhook" type="url" value="${escapeHtml(state.settings.waWebhookUrl || '')}" placeholder="https://hook.eu1.make.com/..." class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs" />
+                                        </div>
+                                        <div>
+                                            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Meta Phone Number ID (if using Meta API)</label>
+                                            <input id="set-wa-phoneid" type="text" value="${escapeHtml(state.settings.waMetaPhoneId || '')}" placeholder="e.g. 123456789012345" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs" />
+                                        </div>
+                                        <div>
+                                            <label class="block text-[11px] font-semibold text-slate-600 mb-1">API Access Token / Secret Key</label>
+                                            <input id="set-wa-token" type="password" value="${escapeHtml(state.settings.waMetaToken || '')}" placeholder="Bearer Token or API Key" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs" />
+                                        </div>
+                                    </div>
+                                    <p class="text-[10px] text-slate-500 leading-relaxed">
+                                        Browsers cannot send WhatsApp silently without an API. Connect a free <strong>Meta WhatsApp Cloud API</strong> token or a <strong>Make.com / Zapier / UltraMsg Webhook URL</strong> above to send messages automatically in the background without opening WhatsApp.
+                                    </p>
+                                </div>
                             </div>
 
                             <button type="submit" class="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold shadow-sm">
@@ -3208,15 +3737,22 @@
             openManageMonthsModal,
             applyBroadcastPreset,
             handleSendAnnouncement,
+            toggleOverviewUnpaidTab,
+            sendUnpaidMonthAlerts,
+            sendSingleUnpaidAlert,
             handleQrUpload,
             clearCustomQr,
             handleSaveSettings,
             testAdminEmailJS,
+            testBackgroundWhatsApp,
             exportYearCSV,
             setCalendarMode,
+            shiftHijriCalendarMonth,
+            setHijriCalendarMonthYear,
             shiftCalendarMonth,
             setCalendarMonthYear,
-            formatHijriDate
+            formatHijriDate,
+            formatHijriDateKanz
         });
 
         // Boot

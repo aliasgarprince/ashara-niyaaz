@@ -1218,7 +1218,6 @@
                 ['Contributor', payment.contributorName || 'Member'],
                 [isMultiMonth ? 'Months (From – To)' : 'Hijri Month', getPaymentMonthsLabel(payment)],
                 ['Hijri Month (Kanz)', kanzMonths],
-                ['Kanz al-Marjaan Date', kanzHijriDate],
                 ['Hijri Date (Bohra)', payment.hijriDate || formatHijriDate(payDt)],
                 ['Gregorian Date', formatGregDate(payDt)],
                 ['Payment Method', payment.method || 'UPI'],
@@ -3346,9 +3345,13 @@
             const yearPayments = state.payments.filter(p => Number(p.hijriYear || p.year) === Number(yr));
             const approvedYear = yearPayments.filter(p => p.status === 'approved');
             const totalCollected = approvedYear.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+            const overallCollected = state.payments
+                .filter(p => p.status === 'approved')
+                .reduce((s, p) => s + (Number(p.amount) || 0), 0);
             const pendingAll = state.payments.filter(p => p.status === 'pending');
             const confirmedRecent = state.payments.filter(p => p.status === 'approved').slice(0, 10);
             const monthlyTarget = state.contributors.reduce((s, c) => s + (Number(c.monthlyAmount) || 0), 0);
+            const yearlyTarget = monthlyTarget * 12;
             const notifAllowed = ('Notification' in window) && Notification.permission === 'granted';
 
             let bodyContent = '';
@@ -3388,12 +3391,33 @@
 
                     ${(() => {
                         const dueSummary = getUnpaidDueSummary(yr);
+                        const yrPct = yearlyTarget > 0 ? Math.min(100, Math.round((totalCollected / yearlyTarget) * 100)) : 0;
                         return `
-                    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
-                        <div class="bg-white rounded-2xl border border-slate-200 p-4">
-                            <div class="text-[11px] font-semibold text-slate-500">Collected (${yr} AH)</div>
-                            <div class="text-xl sm:text-2xl font-extrabold text-emerald-800 mt-1">${formatCurrency(totalCollected)}</div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                        <div class="bg-gradient-to-r from-emerald-900 to-emerald-800 text-white rounded-2xl p-4 shadow-sm flex items-center justify-between gap-3">
+                            <div>
+                                <div class="text-[11px] font-semibold uppercase tracking-wide text-emerald-200">Overall Contribution (All-Time)</div>
+                                <div class="text-2xl sm:text-3xl font-extrabold mt-1">${formatCurrency(overallCollected)}</div>
+                                <div class="text-[11px] text-emerald-200 mt-0.5">Total received across all years</div>
+                            </div>
+                            <div class="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
+                                <i class="fa-solid fa-vault text-xl text-amber-300"></i>
+                            </div>
                         </div>
+                        <div class="bg-white rounded-2xl border border-emerald-200 p-4 shadow-xs flex flex-col justify-between">
+                            <div class="flex items-start justify-between gap-2">
+                                <div>
+                                    <div class="text-[11px] font-semibold text-slate-500">Received in ${yr} AH (of Yearly Target)</div>
+                                    <div class="text-xl sm:text-2xl font-extrabold text-emerald-800 mt-1">${formatCurrency(totalCollected)} <span class="text-xs font-bold text-slate-400">/ ${formatCurrency(yearlyTarget)}</span></div>
+                                </div>
+                                <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold">${yrPct}%</span>
+                            </div>
+                            <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden mt-2.5">
+                                <div class="h-full bg-emerald-600 rounded-full" style="width: ${yrPct}%"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
                         <button type="button" onclick="openUnpaidDueModal(${yr})" class="text-left bg-rose-50 hover:bg-rose-100/90 rounded-2xl border-2 border-rose-300 p-4 transition cursor-pointer shadow-xs group">
                             <div class="text-[11px] font-bold text-rose-700 flex items-center justify-between gap-1">
                                 <span>Unpaid Amount</span>
@@ -3419,6 +3443,48 @@
                             <div class="text-[10px] text-amber-700 font-kanz truncate mt-0.5">${HIJRI_MONTHS[pastHijri.month]}</div>
                         </div>
                     </div>
+
+                    ${(() => {
+                        const dueSummary = getUnpaidDueSummary(yr);
+                        return `
+                    <div class="bg-white rounded-2xl border border-rose-200 p-4 sm:p-5 mb-5">
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                            <div>
+                                <h3 class="text-sm font-extrabold text-slate-900">All Due Money by Contributor (${yr} AH)</h3>
+                                <p class="text-[11px] text-slate-500">Shows every contributor with unpaid month(s), how many months are due, and total due amount.</p>
+                            </div>
+                            <span class="px-3 py-1 rounded-full bg-rose-100 text-rose-800 text-xs font-extrabold">Total Due: ${formatCurrency(dueSummary.totalDueAmount)}</span>
+                        </div>
+                        ${dueSummary.items.length ? `
+                            <div class="space-y-2 max-h-72 overflow-y-auto pr-1">
+                                ${dueSummary.items.map(item => {
+                                    const c = item.contributor;
+                                    const mNames = item.unpaidMonths.map(m => HIJRI_MONTHS[m]).join(', ');
+                                    return `
+                                        <div class="p-3 rounded-xl border border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                            <div class="min-w-0">
+                                                <div class="flex flex-wrap items-center gap-2">
+                                                    <span class="text-xs sm:text-sm font-extrabold text-slate-900">${escapeHtml(c.name)}</span>
+                                                    <span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-extrabold">${item.unpaidCount} month${item.unpaidCount > 1 ? 's' : ''} unpaid</span>
+                                                    <span class="text-xs font-extrabold text-rose-700">${formatCurrency(item.dueAmount)}</span>
+                                                </div>
+                                                <div class="text-[11px] text-slate-500 mt-0.5 truncate" title="${escapeHtml(mNames)}">Unpaid: ${escapeHtml(mNames)}</div>
+                                            </div>
+                                            <div class="flex items-center gap-1.5 shrink-0">
+                                                <button onclick="sendDueSummaryAlert('${c.id}', ${yr})" class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold">
+                                                    <i class="fa-solid fa-bell mr-0.5"></i> Remind
+                                                </button>
+                                                <button onclick="openAdminRecordPaymentModal('${c.id}', ${item.unpaidMonths[0]})" class="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold">
+                                                    Pay
+                                                </button>
+                                            </div>
+                                        </div>
+                                    `;
+                                }).join('')}
+                            </div>
+                        ` : `<p class="text-xs text-emerald-700 font-semibold py-3 text-center"><i class="fa-solid fa-circle-check mr-1"></i> No due money — all contributors are paid up for ${yr} AH!</p>`}
+                    </div>`;
+                    })()}
 
                     <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 mb-5">
                         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">

@@ -130,7 +130,6 @@
                 const mIdx = Math.max(0, Math.min(11, monthNum - 1));
                 return { day, month: mIdx, monthName: HIJRI_MONTHS[mIdx], year };
             } catch (e) {
-                // Safe arithmetic fallback
                 const jd = Math.floor(d.getTime() / 86400000) + 2440588;
                 let l = jd - 1948440 + 10632;
                 const n = Math.floor((l - 1) / 10631);
@@ -195,51 +194,81 @@
             adminPhone: '',
             adminEmail: '',
             customQrDataUrl: '',
-            autoSendChannel: 'whatsapp', // 'whatsapp' | 'email' | 'none'
+            autoSendChannel: 'whatsapp',
+            autoEmailContributor: true,
+            autoEmailAdmin: true,
             autoMessageTemplate: 'Assalamu Alaikum {name},\n\nYour Ashara Niyaaz contribution has been CONFIRMED.\n\n• Month(s): {month} {year} AH\n• Amount: {amount}\n• Method: {method}\n• Ref/UTR: {ref}\n• Hijri Date: {hijriDate}\n\nJazakAllah Khair for your generous contribution!',
             emailjsServiceId: '',
             emailjsTemplateId: '',
             emailjsPublicKey: ''
         };
 
+        const DEFAULT_BROADCAST_PRESETS = [
+            {
+                label: 'Monthly Reminder',
+                title: 'Ashara Niyaaz — Monthly Contribution Reminder',
+                message: 'Assalamu Alaikum everyone,\n\nThis is a gentle reminder to submit your monthly Ashara Niyaaz contribution (due between the 1st and 5th of the Hijri month). You can pay easily via GPay, UPI, or QR code directly from your contributor portal.\n\nJazakAllah Khair!'
+            },
+            {
+                label: 'Due Window Open',
+                title: 'Niyaaz Due Window Open (1st–5th Hijri)',
+                message: 'Assalamu Alaikum everyone,\n\nThe new Hijri month has begun. Please submit your Ashara Niyaaz contribution at your earliest convenience. Once submitted, your official PNG receipt will be sent automatically after approval.\n\nJazakAllah Khair!'
+            },
+            {
+                label: 'Thank You Note',
+                title: 'JazakAllah Khair — Ashara Niyaaz Contributions',
+                message: 'Assalamu Alaikum everyone,\n\nThank you for your timely Ashara Niyaaz contributions. May Allah reward you abundantly for your generosity and support.\n\nJazakAllah Khair!'
+            }
+        ];
+
+        function loadLocalCache() {
+            try {
+                const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+                return raw ? JSON.parse(raw) : {};
+            } catch (e) {
+                return {};
+            }
+        }
+
+        function loadSavedSession() {
+            try {
+                const raw = localStorage.getItem(SESSION_KEY);
+                return raw ? JSON.parse(raw) : null;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        const cachedData = loadLocalCache();
+        const nowDate = new Date();
+
         const state = {
-            cloudConnected: false,
-            db: null,
-            auth: null,
-            settings: { ...DEFAULT_SETTINGS },
-            contributors: [],
-            payments: [],
-            notifications: [],
-            session: null, // { role: 'admin' | 'contributor', userId: string }
+            settings: { ...DEFAULT_SETTINGS, ...(cachedData.settings || {}) },
+            contributors: Array.isArray(cachedData.contributors) ? cachedData.contributors : [],
+            payments: Array.isArray(cachedData.payments) ? cachedData.payments : [],
+            notifications: Array.isArray(cachedData.notifications) ? cachedData.notifications : [],
+            session: loadSavedSession(),
             loginRole: 'contributor',
-            adminTab: 'overview', // overview | contributors | history | calendar | alerts | settings
-            contributorTab: 'tracker', // tracker | history | calendar | alerts
+            adminTab: 'overview',
+            contributorTab: 'tracker',
             selectedHijriYear: defaultHijriYear,
-            selectedMonths: [], // [0, 1, ...]
+            selectedMonths: [],
             selectedPayMethod: 'GPay',
+            upiLaunched: null,
             adminSearch: '',
-            calendarMode: 'hijri', // hijri | dual | gregorian
-            calendarGregMonth: new Date().getMonth(),
-            calendarGregYear: new Date().getFullYear(),
+            approvalsFilter: 'pending',
+            calendarMode: 'hijri',
+            calendarGregMonth: nowDate.getMonth(),
+            calendarGregYear: nowDate.getFullYear(),
+            cloudConnected: false,
+            initialSyncDone: false,
             seenApprovedIds: new Set(),
             seenPendingIds: new Set(),
-            initialSyncDone: false,
+            auth: null,
+            db: null,
             deferredInstallPrompt: null,
             isStandaloneApp: window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true
         };
-
-        // Load local cache & saved session
-        try {
-            const cached = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEY) || 'null');
-            if (cached) {
-                if (cached.settings) state.settings = { ...DEFAULT_SETTINGS, ...cached.settings };
-                if (Array.isArray(cached.contributors)) state.contributors = cached.contributors;
-                if (Array.isArray(cached.payments)) state.payments = cached.payments;
-                if (Array.isArray(cached.notifications)) state.notifications = cached.notifications;
-            }
-            const savedSession = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
-            if (savedSession && savedSession.role) state.session = savedSession;
-        } catch (e) {}
 
         function saveLocalCache() {
             try {
@@ -252,34 +281,39 @@
             } catch (e) {}
         }
 
-        function saveSession(sess) {
-            state.session = sess;
+        function saveSession(sessionObj) {
+            state.session = sessionObj;
             try {
-                if (sess) localStorage.setItem(SESSION_KEY, JSON.stringify(sess));
+                if (sessionObj) localStorage.setItem(SESSION_KEY, JSON.stringify(sessionObj));
                 else localStorage.removeItem(SESSION_KEY);
             } catch (e) {}
         }
 
         // =========================================================================
-        // 3. FIREBASE CLOUD SYNC
+        // 3. CLOUD SYNC (FIREBASE FIRESTORE) & AUTOMATIC EMAILJS
         // =========================================================================
-        function getPublicCol(name) {
-            return collection(state.db, 'artifacts', window.__app_id, 'public', 'data', name);
-        }
-
-        function getPublicDoc(colName, docId) {
-            return doc(state.db, 'artifacts', window.__app_id, 'public', 'data', colName, docId);
-        }
-
         function updateSyncBar(status, text) {
             const dot = document.getElementById('sync-dot');
             const label = document.getElementById('sync-text');
-            if (!dot || !label) return;
+            if (label) label.textContent = text;
+            if (!dot) return;
             dot.className = 'w-2 h-2 rounded-full ' + (
-                status === 'connected' ? 'bg-emerald-500' :
-                status === 'error' ? 'bg-amber-500' : 'bg-amber-400 animate-pulse'
+                status === 'connected' ? 'bg-emerald-500'
+                : status === 'error' ? 'bg-rose-500'
+                : 'bg-amber-400 animate-pulse'
             );
-            label.textContent = text;
+        }
+
+        function getAppId() {
+            return window.__app_id || 'ashara-niyaaz-live';
+        }
+
+        function getPublicCol(colName) {
+            return collection(state.db, 'artifacts', getAppId(), 'public', 'data', colName);
+        }
+
+        function getPublicDoc(colName, docId) {
+            return doc(state.db, 'artifacts', getAppId(), 'public', 'data', colName, docId);
         }
 
         async function saveDocCloud(colName, docId, data) {
@@ -289,6 +323,106 @@
                 await setDoc(getPublicDoc(colName, docId), data, { merge: true });
             } catch (err) {
                 console.warn('Cloud save failed:', err);
+            }
+        }
+
+        async function sendEmailJS({ toEmail, toName, subject, message }) {
+            const { emailjsServiceId, emailjsTemplateId, emailjsPublicKey } = state.settings;
+            if (!emailjsServiceId || !emailjsTemplateId || !emailjsPublicKey) {
+                return { ok: false, reason: 'not_configured' };
+            }
+            if (!toEmail || !toEmail.trim()) {
+                return { ok: false, reason: 'no_email' };
+            }
+            try {
+                const resp = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        service_id: emailjsServiceId.trim(),
+                        template_id: emailjsTemplateId.trim(),
+                        user_id: emailjsPublicKey.trim(),
+                        template_params: {
+                            to_email: toEmail.trim(),
+                            email: toEmail.trim(),
+                            to_name: toName || 'Member',
+                            name: toName || 'Member',
+                            subject: subject || 'Ashara Niyaaz Notification',
+                            title: subject || 'Ashara Niyaaz Notification',
+                            message: message || ''
+                        }
+                    })
+                });
+                if (resp.ok) return { ok: true };
+                const errText = await resp.text().catch(() => '');
+                return { ok: false, reason: 'api_error', error: errText || `HTTP ${resp.status}` };
+            } catch (e) {
+                return { ok: false, reason: 'network_error', error: e.message };
+            }
+        }
+
+        async function sendAdminNewPaymentEmail(payment, contributor) {
+            if (state.settings.autoEmailAdmin === false) return { ok: false, reason: 'disabled' };
+            const adminEmail = (state.settings.adminEmail || '').trim();
+            if (!adminEmail) return { ok: false, reason: 'no_email' };
+
+            const subject = `New Niyaaz Payment Submitted — ${contributor?.name || payment.contributorName} (${formatCurrency(payment.amount)})`;
+            const message = [
+                'Assalamu Alaikum Admin,',
+                '',
+                'A contributor has just submitted a new Ashara Niyaaz payment:',
+                '',
+                `• Contributor: ${contributor?.name || payment.contributorName}`,
+                `• Hijri Month(s): ${getPaymentMonthsLabel(payment)}`,
+                `• Amount: ${formatCurrency(payment.amount)}`,
+                `• Payment Method: ${payment.method || 'UPI'}`,
+                `• Ref / UTR: ${payment.reference || 'Optional / Not provided'}`,
+                `• Hijri Date: ${payment.hijriDate || formatHijriDate(payment.createdAt)}`,
+                payment.note ? `• Note: ${payment.note}` : '',
+                '',
+                'Please open your Ashara Niyaaz Admin Approvals tab to review and approve this payment.'
+            ].filter(line => line !== '').join('\n');
+
+            return await sendEmailJS({
+                toEmail: adminEmail,
+                toName: 'Ashara Niyaaz Admin',
+                subject,
+                message
+            });
+        }
+
+        async function testAdminEmailJS() {
+            const adminEmail = (document.getElementById('set-email')?.value || state.settings.adminEmail || '').trim();
+            const serviceId = (document.getElementById('set-ejs-service')?.value || state.settings.emailjsServiceId || '').trim();
+            const templateId = (document.getElementById('set-ejs-template')?.value || state.settings.emailjsTemplateId || '').trim();
+            const publicKey = (document.getElementById('set-ejs-key')?.value || state.settings.emailjsPublicKey || '').trim();
+
+            if (!adminEmail) {
+                showToast('Please enter your Admin Email Address first.', 'error');
+                return;
+            }
+            if (!serviceId || !templateId || !publicKey) {
+                showToast('Please fill in EmailJS Service ID, Template ID, and Public Key first.', 'error');
+                return;
+            }
+
+            state.settings.adminEmail = adminEmail;
+            state.settings.emailjsServiceId = serviceId;
+            state.settings.emailjsTemplateId = templateId;
+            state.settings.emailjsPublicKey = publicKey;
+
+            showToast('Sending test email...', 'info');
+            const res = await sendEmailJS({
+                toEmail: adminEmail,
+                toName: 'Ashara Niyaaz Admin',
+                subject: 'Ashara Niyaaz — Automatic Email Test Successful',
+                message: `Assalamu Alaikum Admin,\n\nYour automatic email setup for Ashara Niyaaz is working properly!\n\n• You will now automatically receive an email whenever a contributor submits a payment.\n• Contributors will automatically receive a confirmation email whenever you approve their payment.\n\nDate: ${formatHijriDate()}`
+            });
+
+            if (res.ok) {
+                showToast(`Test email sent to ${adminEmail}! Check your inbox.`, 'success');
+            } else {
+                showToast(`Email test failed: ${res.error || 'Check your EmailJS keys & template.'}`, 'error');
             }
         }
 
@@ -316,7 +450,6 @@
                 state.cloudConnected = true;
                 updateSyncBar('connected', 'Cloud Sync Active');
 
-                // 1. Settings listener
                 onSnapshot(getPublicDoc('config', 'admin'), (snap) => {
                     if (snap.exists()) {
                         const d = snap.data();
@@ -337,7 +470,6 @@
                     }
                 });
 
-                // 2. Contributors listener
                 onSnapshot(getPublicCol('contributors'), (snap) => {
                     state.contributors = snap.docs.map(d => ({ id: d.id, ...d.data() }))
                         .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
@@ -345,7 +477,6 @@
                     renderPreservingFocus();
                 });
 
-                // 3. Payments listener (with live notification bar & auto PNG receipt popup)
                 onSnapshot(getPublicCol('payments'), (snap) => {
                     const list = snap.docs.map(d => ({ id: d.id, ...d.data() }))
                         .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -358,7 +489,6 @@
                         state.initialSyncDone = true;
                     } else {
                         list.forEach(p => {
-                            // Notify contributor when their payment gets approved
                             if (p.status === 'approved' && !state.seenApprovedIds.has(p.id)) {
                                 state.seenApprovedIds.add(p.id);
                                 if (state.session?.role === 'contributor' && p.contributorId === state.session.userId) {
@@ -370,7 +500,6 @@
                                     setTimeout(() => openReceiptModal(p.id, 'official'), 350);
                                 }
                             }
-                            // Notify admin when a new pending payment arrives
                             if (p.status === 'pending' && !state.seenPendingIds.has(p.id)) {
                                 state.seenPendingIds.add(p.id);
                                 if (state.session?.role === 'admin') {
@@ -388,7 +517,6 @@
                     renderPreservingFocus();
                 });
 
-                // 4. Notifications listener
                 onSnapshot(getPublicCol('notifications'), (snap) => {
                     state.notifications = snap.docs.map(d => ({ id: d.id, ...d.data() }))
                         .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -494,7 +622,6 @@
             const ctx = canvas.getContext('2d');
             const s = size / 64;
 
-            // Emerald rounded background
             const grad = ctx.createLinearGradient(0, 0, size, size);
             grad.addColorStop(0, '#059669');
             grad.addColorStop(1, '#064e3b');
@@ -502,7 +629,6 @@
             ctx.fillStyle = grad;
             ctx.fill();
 
-            // Sparkles
             ctx.fillStyle = '#fde68a';
             ctx.beginPath();
             ctx.arc(15 * s, 16 * s, 2.2 * s, 0, Math.PI * 2);
@@ -511,7 +637,6 @@
             ctx.arc(50 * s, 19 * s, 1.8 * s, 0, Math.PI * 2);
             ctx.fill();
 
-            // Lantern top hook & cap
             ctx.strokeStyle = '#fde68a';
             ctx.lineWidth = 2.4 * s;
             ctx.lineCap = 'round';
@@ -534,7 +659,6 @@
             ctx.fillStyle = '#fef3c7';
             ctx.fill();
 
-            // Lantern body
             ctx.beginPath();
             ctx.moveTo(23 * s, 21 * s);
             ctx.lineTo(41 * s, 21 * s);
@@ -548,7 +672,6 @@
             ctx.lineWidth = 2.4 * s;
             ctx.stroke();
 
-            // Glowing heart inside lantern
             ctx.fillStyle = '#fde68a';
             ctx.beginPath();
             ctx.moveTo(32 * s, 39.5 * s);
@@ -558,7 +681,6 @@
             ctx.bezierCurveTo(38.5 * s, 28.6 * s, 38.5 * s, 35.4 * s, 32 * s, 39.5 * s);
             ctx.fill();
 
-            // Base
             drawRoundRect(ctx, 24 * s, 47 * s, 16 * s, 3 * s, 1.5 * s);
             ctx.fillStyle = gold;
             ctx.fill();
@@ -571,7 +693,6 @@
                 const icon192 = generateAppIconDataUrl(192);
                 const icon512 = generateAppIconDataUrl(512);
 
-                // Set Favicon & Apple Touch Icon dynamically
                 const setLink = (rel, href, sizes = '') => {
                     let link = document.querySelector(`link[rel="${rel}"]`);
                     if (!link) {
@@ -585,7 +706,6 @@
                 setLink('icon', icon192, '192x192');
                 setLink('apple-touch-icon', icon192, '192x192');
 
-                // Inject dynamic Web App Manifest for Android / Desktop Install
                 const manifest = {
                     name: 'Ashara Niyaaz — Contribution Tracker',
                     short_name: 'Ashara Niyaaz',
@@ -780,11 +900,9 @@
             const statusTitle = isConfirmed ? 'OFFICIAL PAYMENT RECEIPT' : 'CONTRIBUTION PAYMENT SLIP';
             const statusBadge = isConfirmed ? 'CONFIRMED & APPROVED' : 'SUBMITTED — PENDING APPROVAL';
 
-            // Background
             ctx.fillStyle = '#f8fafc';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-            // Main Card
             drawRoundRect(ctx, 32, 32, 696, 896, 26);
             ctx.fillStyle = '#ffffff';
             ctx.fill();
@@ -792,7 +910,6 @@
             ctx.lineWidth = 2;
             ctx.stroke();
 
-            // Header Banner
             ctx.save();
             drawRoundRect(ctx, 32, 32, 696, 195, 26);
             ctx.clip();
@@ -809,7 +926,6 @@
             ctx.font = 'bold 30px Inter, sans-serif';
             ctx.fillText(statusTitle, 380, 134);
 
-            // Status Pill
             drawRoundRect(ctx, 200, 158, 360, 42, 21);
             ctx.fillStyle = badgeBg;
             ctx.fill();
@@ -817,7 +933,6 @@
             ctx.font = 'bold 15px Inter, sans-serif';
             ctx.fillText(statusBadge, 380, 185);
 
-            // Amount Box
             drawRoundRect(ctx, 72, 256, 616, 128, 18);
             ctx.fillStyle = '#f0fdf4';
             ctx.fill();
@@ -832,7 +947,6 @@
             ctx.font = '800 46px Inter, sans-serif';
             ctx.fillText(formatCurrency(payment.amount), 380, 354);
 
-            // Details Table
             const rows = [
                 ['Receipt ID', (payment.id || '').toUpperCase().slice(0, 16)],
                 ['Contributor', payment.contributorName || 'Member'],
@@ -868,7 +982,6 @@
                 y += 50;
             });
 
-            // Footer
             ctx.textAlign = 'center';
             ctx.fillStyle = '#059669';
             ctx.font = '600 15px Inter, sans-serif';
@@ -1139,6 +1252,32 @@
             if (root) root.innerHTML = '';
         }
 
+        let pendingConfirmCallback = null;
+
+        function openConfirmModal(title, message, confirmLabel, onConfirm) {
+            pendingConfirmCallback = onConfirm;
+            openModal(`
+                <div class="p-5 sm:p-6">
+                    <div class="flex items-center justify-between mb-3">
+                        <h3 class="text-base font-bold text-slate-900">${escapeHtml(title)}</h3>
+                        <button onclick="closeModal()" class="text-slate-400 hover:text-slate-600 p-1"><i class="fa-solid fa-xmark text-lg"></i></button>
+                    </div>
+                    <p class="text-sm text-slate-600 mb-5">${escapeHtml(message)}</p>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <button onclick="closeModal()" class="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold">Cancel</button>
+                        <button onclick="confirmActionProceed()" class="py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">${escapeHtml(confirmLabel || 'Confirm')}</button>
+                    </div>
+                </div>
+            `, 'max-w-sm');
+        }
+
+        async function confirmActionProceed() {
+            const fn = pendingConfirmCallback;
+            pendingConfirmCallback = null;
+            closeModal();
+            if (typeof fn === 'function') await fn();
+        }
+
         // =========================================================================
         // 9. CONTRIBUTOR ACTIONS (PAYMENT, QR, SLIP, RECEIPT, PASSWORD)
         // =========================================================================
@@ -1203,6 +1342,48 @@
             openPaymentModal(savedRef, savedNote);
         }
 
+        function markUpiLaunched(method, amount) {
+            state.upiLaunched = { method, amount, ts: Date.now() };
+            showToast(`Opening ${method}... Return here once payment is done.`, 'info');
+        }
+
+        function showUpiReturnedSuccessPopup() {
+            if (!state.upiLaunched) return;
+            const info = state.upiLaunched;
+            state.upiLaunched = null;
+            playChime();
+
+            const banner = document.getElementById('upi-return-banner');
+            if (banner) {
+                banner.classList.remove('hidden');
+                banner.innerHTML = `
+                    <div class="flex items-start gap-2.5">
+                        <span class="w-7 h-7 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+                            <i class="fa-solid fa-check text-xs"></i>
+                        </span>
+                        <div>
+                            <div class="text-xs font-extrabold text-emerald-900">${escapeHtml(info.method)} Transaction Successful!</div>
+                            <p class="text-[11px] text-emerald-800 mt-0.5">Your ${formatCurrency(info.amount)} payment is ready to log. Tap <strong>Submit Payment & Get Slip</strong> below (UTR is optional).</p>
+                        </div>
+                    </div>
+                `;
+                banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+            showToast(`${info.method} transaction successful! Tap Submit Payment below (UTR is optional).`, 'success');
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && state.upiLaunched) {
+                showUpiReturnedSuccessPopup();
+            }
+        });
+
+        window.addEventListener('focus', () => {
+            if (state.upiLaunched && Date.now() - state.upiLaunched.ts > 1200) {
+                showUpiReturnedSuccessPopup();
+            }
+        });
+
         function openPaymentModal(preservedRef = '', preservedNote = '') {
             const me = getCurrentContributor();
             if (!me) return;
@@ -1239,6 +1420,8 @@
                         <button onclick="closeModal()" class="text-slate-400 hover:text-slate-600 p-1"><i class="fa-solid fa-xmark text-lg"></i></button>
                     </div>
 
+                    <div id="upi-return-banner" class="hidden bg-emerald-50 border border-emerald-300 rounded-2xl p-3 mb-4 animate-fade"></div>
+
                     <div class="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 mb-4 flex items-center justify-between">
                         <div>
                             <div class="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">Total Amount (${months.length} mo)</div>
@@ -1258,7 +1441,7 @@
                     ${isUpi ? `
                         <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 mb-4 text-center">
                             <div class="text-[11px] font-semibold text-slate-500 mb-2">Tap GPay ID or Scan QR to Pay</div>
-                            <a href="${gpayDirectLink}" class="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-emerald-300 text-emerald-800 font-bold text-xs shadow-xs hover:bg-emerald-50 mb-3">
+                            <a href="${gpayDirectLink}" onclick="markUpiLaunched('GPay', ${totalAmount})" class="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-emerald-300 text-emerald-800 font-bold text-xs shadow-xs hover:bg-emerald-50 mb-3">
                                 <i class="fa-brands fa-google-pay text-lg"></i>
                                 <span>${escapeHtml(state.settings.upiId || 'Configure UPI in Admin')}</span>
                                 <i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>
@@ -1267,10 +1450,10 @@
                             <div class="flex flex-col sm:flex-row items-center justify-center gap-3 mb-3">
                                 <img src="${qrUrl}" alt="Payment QR" class="w-36 h-36 object-contain rounded-xl bg-white p-1.5 border border-slate-200" />
                                 <div class="flex flex-col gap-2 w-full sm:w-auto">
-                                    <a href="${appLink}" class="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm">
+                                    <a href="${appLink}" onclick="markUpiLaunched('${method}', ${totalAmount})" class="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm">
                                         <i class="fa-solid fa-mobile-screen-button"></i> Open ${method} & Pay ${formatCurrency(totalAmount)}
                                     </a>
-                                    <a href="${fallbackUpiLink}" class="text-[11px] font-semibold text-emerald-700 hover:underline">
+                                    <a href="${fallbackUpiLink}" onclick="markUpiLaunched('UPI', ${totalAmount})" class="text-[11px] font-semibold text-emerald-700 hover:underline">
                                         Or open any other UPI app
                                     </a>
                                     <button type="button" onclick="downloadDataUrl('${qrUrl}', 'Ashara_Niyaaz_QR.png')" class="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-[11px] font-semibold hover:bg-slate-100">
@@ -1283,8 +1466,8 @@
 
                     <form onsubmit="handleSubmitPayment(event)" class="space-y-3">
                         <div>
-                            <label class="block text-xs font-semibold text-slate-700 mb-1">${isUpi ? 'Transaction ID / UTR Number' : 'Cash Handover Note / Receiver'}</label>
-                            <input id="pay-ref" type="text" required value="${escapeHtml(preservedRef)}" placeholder="${isUpi ? 'e.g. 423189001234' : 'e.g. Paid cash to Admin'}"
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">${isUpi ? 'Transaction ID / UTR Number <span class="text-slate-400 font-normal">(Optional)</span>' : 'Cash Handover Note <span class="text-slate-400 font-normal">(Optional)</span>'}</label>
+                            <input id="pay-ref" type="text" value="${escapeHtml(preservedRef)}" placeholder="${isUpi ? 'Optional — enter UTR/Ref if available' : 'Optional — e.g. Paid cash to Admin'}"
                                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" />
                         </div>
                         <div>
@@ -1305,8 +1488,10 @@
             const me = getCurrentContributor();
             if (!me || !state.selectedMonths.length) return;
 
-            const ref = (document.getElementById('pay-ref')?.value || '').trim();
+            const rawRef = (document.getElementById('pay-ref')?.value || '').trim();
             const note = (document.getElementById('pay-note')?.value || '').trim();
+            const method = state.selectedPayMethod || 'GPay';
+            const ref = rawRef || `Paid via ${method}`;
             const months = [...state.selectedMonths];
             const monthlyAmt = Number(me.monthlyAmount || state.settings.defaultAmount || 500);
             const now = Date.now();
@@ -1319,7 +1504,7 @@
                 year: state.selectedHijriYear,
                 months,
                 amount: monthlyAmt * months.length,
-                method: state.selectedPayMethod || 'GPay',
+                method,
                 reference: ref,
                 note,
                 status: 'pending',
@@ -1331,17 +1516,20 @@
             state.payments.unshift(payment);
             state.seenPendingIds.add(payment.id);
             state.selectedMonths = [];
+            state.upiLaunched = null;
             await saveDocCloud('payments', payment.id, payment);
 
+            // Automatically email Admin in the background when a contributor pays
+            sendAdminNewPaymentEmail(payment, me).catch(() => {});
+
             closeModal();
-            showToast('Payment submitted! Here is your payment slip.', 'success');
+            showToast('Transaction Successful! Your payment slip is ready.', 'success');
             render();
 
-            // Immediately show Contributor their Payment Slip (PNG) — no WhatsApp/Email buttons on contributor side
-            setTimeout(() => openReceiptModal(payment.id, 'slip'), 150);
+            setTimeout(() => openReceiptModal(payment.id, 'slip', true), 150);
         }
 
-        function openReceiptModal(paymentId, mode = 'auto') {
+        function openReceiptModal(paymentId, mode = 'auto', showSuccessBanner = false) {
             const p = state.payments.find(x => x.id === paymentId);
             if (!p) return;
             const isOfficial = mode === 'official' || (mode === 'auto' && p.status === 'approved');
@@ -1350,6 +1538,15 @@
 
             openModal(`
                 <div class="p-5 sm:p-6">
+                    ${showSuccessBanner ? `
+                        <div class="bg-emerald-600 text-white rounded-2xl p-4 mb-4 text-center shadow-sm animate-fade">
+                            <div class="w-11 h-11 rounded-full bg-white/20 flex items-center justify-center mx-auto mb-2">
+                                <i class="fa-solid fa-circle-check text-2xl"></i>
+                            </div>
+                            <h3 class="text-base font-extrabold">Transaction Successful!</h3>
+                            <p class="text-xs text-emerald-100 mt-0.5">Your ${escapeHtml(p.method || 'GPay')} contribution of ${formatCurrency(p.amount)} has been submitted for Admin approval.</p>
+                        </div>
+                    ` : ''}
                     <div class="flex items-center justify-between mb-3">
                         <div>
                             <h3 class="text-base font-bold text-slate-900">${title}</h3>
@@ -1375,12 +1572,12 @@
         async function markAllNotificationsRead() {
             const me = getCurrentContributor();
             if (!me) return;
-            const mine = state.notifications.filter(n => !n.read && (n.targetId === 'all' || n.targetId === me.id));
-            for (const n of mine) {
+            const unread = state.notifications.filter(n => !n.read && (n.targetId === 'all' || n.targetId === me.id));
+            for (const n of unread) {
                 n.read = true;
-                await saveDocCloud('notifications', n.id, n);
+                await saveDocCloud('notifications', n.id, { read: true });
             }
-            showToast('All alerts marked as read.', 'success');
+            showToast('All alerts marked as read.', 'info');
             render();
         }
 
@@ -1429,7 +1626,6 @@
             const contributor = state.contributors.find(c => c.id === payment.contributorId);
             const msg = buildFormattedConfirmationMessage(payment, contributor);
 
-            // 1. Automatically deliver Official PNG Receipt notification to contributor's account
             const notif = {
                 id: uid('notif'),
                 targetId: payment.contributorId,
@@ -1443,14 +1639,30 @@
             state.notifications.unshift(notif);
             await saveDocCloud('notifications', notif.id, notif);
 
-            // 2. Optional background EmailJS if configured
-            if (state.settings.emailjsServiceId && contributor?.email) {
-                const sent = await sendBackgroundEmailJS(payment, contributor, msg);
-                if (sent) showToast(`Confirmation email auto-sent to ${contributor.email}!`, 'success');
+            let emailStatus = null;
+            if (state.settings.autoEmailContributor !== false) {
+                if (contributor?.email && state.settings.emailjsServiceId && state.settings.emailjsTemplateId && state.settings.emailjsPublicKey) {
+                    const res = await sendEmailJS({
+                        toEmail: contributor.email,
+                        toName: contributor.name,
+                        subject: `Ashara Niyaaz Payment Confirmed — ${getPaymentMonthsLabel(payment)}`,
+                        message: msg
+                    });
+                    if (res.ok) {
+                        emailStatus = { type: 'sent', text: `Confirmation email automatically sent to ${contributor.email}` };
+                        showToast(`Auto-email sent to ${contributor.email}!`, 'success');
+                    } else {
+                        emailStatus = { type: 'error', text: `Auto-email could not be sent (${res.error || 'check EmailJS settings'}). You can tap Send Email below.` };
+                        showToast('Auto-email failed — check EmailJS settings.', 'error');
+                    }
+                } else if (!contributor?.email) {
+                    emailStatus = { type: 'info', text: 'No email saved for this contributor (add it in Contributors to enable auto-email).' };
+                } else {
+                    emailStatus = { type: 'info', text: 'Add EmailJS keys in Admin → Settings to auto-send emails in the background.' };
+                }
             }
 
-            // 3. Open Admin Confirmation Popup with direct WhatsApp, Email, Share PNG, and Save PNG
-            openAdminPaymentConfirmedModal(payment.id);
+            openAdminPaymentConfirmedModal(payment.id, emailStatus);
         }
 
         async function approvePayment(paymentId) {
@@ -1468,24 +1680,36 @@
         async function rejectPayment(paymentId) {
             const p = state.payments.find(x => x.id === paymentId);
             if (!p) return;
-            if (!confirm(`Reject and remove pending payment of ${formatCurrency(p.amount)} from ${p.contributorName}?`)) return;
-            state.payments = state.payments.filter(x => x.id !== paymentId);
-            await deleteDocCloud('payments', paymentId);
-            showToast('Pending payment rejected.', 'info');
-            render();
+            openConfirmModal(
+                'Reject Pending Payment?',
+                `Reject and remove pending payment of ${formatCurrency(p.amount)} from ${p.contributorName}?`,
+                'Reject Payment',
+                async () => {
+                    state.payments = state.payments.filter(x => x.id !== paymentId);
+                    await deleteDocCloud('payments', paymentId);
+                    showToast('Pending payment rejected.', 'info');
+                    render();
+                }
+            );
         }
 
         async function deletePaymentRecord(paymentId) {
             const p = state.payments.find(x => x.id === paymentId);
             if (!p) return;
-            if (!confirm(`Delete payment record of ${formatCurrency(p.amount)} for ${p.contributorName}?`)) return;
-            state.payments = state.payments.filter(x => x.id !== paymentId);
-            await deleteDocCloud('payments', paymentId);
-            showToast('Payment record removed.', 'info');
-            render();
+            openConfirmModal(
+                'Delete Payment Record?',
+                `Delete payment of ${formatCurrency(p.amount)} for ${p.contributorName}? This will mark those month(s) as unpaid again.`,
+                'Delete Record',
+                async () => {
+                    state.payments = state.payments.filter(x => x.id !== paymentId);
+                    await deleteDocCloud('payments', paymentId);
+                    showToast('Payment record deleted.', 'info');
+                    render();
+                }
+            );
         }
 
-        function openAdminPaymentConfirmedModal(paymentId) {
+        function openAdminPaymentConfirmedModal(paymentId, emailStatus = null) {
             const p = state.payments.find(x => x.id === paymentId);
             if (!p) return;
             const c = state.contributors.find(x => x.id === p.contributorId);
@@ -1494,6 +1718,17 @@
             const waDirect = buildWhatsAppUrl(c?.phone || '', msg, true);
             const emailUrl = buildEmailUrl(c?.email || '', `Ashara Niyaaz Payment Confirmed — ${getPaymentMonthsLabel(p)}`, msg);
             const pngUrl = generateReceiptPNGDataUrl(p, 'official');
+
+            const emailBanner = emailStatus ? `
+                <div class="mb-3 px-3 py-2 rounded-xl border text-[11px] font-semibold flex items-center gap-2 ${
+                    emailStatus.type === 'sent' ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : emailStatus.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-700'
+                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                }">
+                    <i class="fa-solid ${emailStatus.type === 'sent' ? 'fa-envelope-circle-check text-emerald-600' : emailStatus.type === 'error' ? 'fa-triangle-exclamation text-rose-500' : 'fa-circle-info text-slate-400'}"></i>
+                    <span>${escapeHtml(emailStatus.text)}</span>
+                </div>
+            ` : '';
 
             openModal(`
                 <div class="p-5 sm:p-6">
@@ -1507,6 +1742,8 @@
                         </div>
                         <button onclick="closeModal()" class="text-slate-400 hover:text-slate-600 p-1"><i class="fa-solid fa-xmark text-lg"></i></button>
                     </div>
+
+                    ${emailBanner}
 
                     <div class="bg-slate-100 rounded-2xl p-2 mb-3 border border-slate-200 max-h-64 overflow-y-auto">
                         <img src="${pngUrl}" alt="Official Receipt PNG" class="w-full rounded-xl" />
@@ -1610,11 +1847,17 @@
         async function deleteContributor(id) {
             const c = state.contributors.find(x => x.id === id);
             if (!c) return;
-            if (!confirm(`Delete contributor "${c.name}"? Their existing payment records will remain in History.`)) return;
-            state.contributors = state.contributors.filter(x => x.id !== id);
-            await deleteDocCloud('contributors', id);
-            showToast('Contributor deleted.', 'info');
-            render();
+            openConfirmModal(
+                'Delete Contributor?',
+                `Delete contributor "${c.name}"? Their existing payment records will remain in History.`,
+                'Delete Contributor',
+                async () => {
+                    state.contributors = state.contributors.filter(x => x.id !== id);
+                    await deleteDocCloud('contributors', id);
+                    showToast('Contributor deleted.', 'info');
+                    render();
+                }
+            );
         }
 
         function openAdminRecordPaymentModal(contributorId, preselectMonth = null) {
@@ -1642,77 +1885,86 @@
                 <div class="p-5 sm:p-6">
                     <div class="flex items-center justify-between mb-3">
                         <div>
-                            <h3 class="text-base font-bold text-slate-900">Record Payment — ${escapeHtml(c.name)}</h3>
-                            <p class="text-xs text-slate-500">Hijri Year ${yr} AH • Monthly: ${formatCurrency(defaultAmt)}</p>
+                            <h3 class="text-base font-bold text-slate-900">Record Manual Payment</h3>
+                            <p class="text-xs text-slate-500">${escapeHtml(c.name)} • Hijri Year ${yr} AH</p>
                         </div>
                         <button onclick="closeModal()" class="text-slate-400 hover:text-slate-600 p-1"><i class="fa-solid fa-xmark text-lg"></i></button>
                     </div>
                     <form onsubmit="handleAdminManualPayment(event, '${c.id}')" class="space-y-3">
                         <div>
                             <label class="block text-xs font-semibold text-slate-700 mb-1.5">Select Hijri Month(s) *</label>
-                            <div class="grid grid-cols-3 gap-1.5">${monthCheckboxes}</div>
+                            <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-48 overflow-y-auto pr-1">
+                                ${monthCheckboxes}
+                            </div>
                         </div>
                         <div class="grid grid-cols-2 gap-3">
                             <div>
                                 <label class="block text-xs font-semibold text-slate-700 mb-1">Total Amount (₹) *</label>
-                                <input id="amp-amount" type="number" required min="1" value="${defaultAmt}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
+                                <input id="amp-amount" type="number" required min="1" value="${defaultAmt}" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
                             </div>
                             <div>
                                 <label class="block text-xs font-semibold text-slate-700 mb-1">Method</label>
-                                <select id="amp-method" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white outline-none focus:ring-2 focus:ring-emerald-500">
+                                <select id="amp-method" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white outline-none">
                                     <option value="Cash">Cash</option>
                                     <option value="GPay">GPay</option>
+                                    <option value="PhonePe">PhonePe</option>
+                                    <option value="Paytm">Paytm</option>
                                     <option value="UPI">UPI</option>
-                                    <option value="Bank">Bank Transfer</option>
+                                    <option value="Bank Transfer">Bank Transfer</option>
                                 </select>
                             </div>
                         </div>
                         <div class="grid grid-cols-2 gap-3">
                             <div>
                                 <label class="block text-xs font-semibold text-slate-700 mb-1">Status</label>
-                                <select id="amp-status" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white outline-none focus:ring-2 focus:ring-emerald-500">
+                                <select id="amp-status" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white outline-none">
                                     <option value="approved">Approved (Confirmed)</option>
-                                    <option value="pending">Pending</option>
+                                    <option value="pending">Pending Approval</option>
                                 </select>
                             </div>
                             <div>
                                 <label class="block text-xs font-semibold text-slate-700 mb-1">Payment Date</label>
-                                <input id="amp-date" type="date" value="${todayISO}" oninput="document.getElementById('amp-hijri-preview').textContent = formatHijriDate(this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
-                                <div id="amp-hijri-preview" class="text-[10px] font-semibold text-emerald-700 mt-0.5">${escapeHtml(formatHijriDate(todayISO))}</div>
+                                <input id="amp-date" type="date" value="${todayISO}" oninput="const el=document.getElementById('amp-hijri-preview'); if(el) el.textContent='Hijri: ' + formatHijriDate(this.value);" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none" />
+                                <div id="amp-hijri-preview" class="text-[10px] text-emerald-700 font-semibold mt-0.5">Hijri: ${escapeHtml(formatHijriDate(todayISO))}</div>
                             </div>
                         </div>
                         <div>
-                            <label class="block text-xs font-semibold text-slate-700 mb-1">Reference / Note</label>
-                            <input id="amp-ref" type="text" placeholder="e.g. Cash received by Admin" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Reference / Note (Optional)</label>
+                            <input id="amp-ref" type="text" placeholder="e.g. Received by Admin" class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
                         </div>
                         <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold shadow-sm">
-                            Save Payment Record
+                            Save Manual Payment
                         </button>
                     </form>
                 </div>
             `);
         }
 
-        function updateAdminManualTotal(monthlyAmt) {
-            const checked = document.querySelectorAll('input[name="admin-pay-month"]:checked').length;
-            const input = document.getElementById('amp-amount');
-            if (input && checked > 0) input.value = monthlyAmt * checked;
+        function updateAdminManualTotal(unitAmt) {
+            const checkedCount = document.querySelectorAll('input[name="admin-pay-month"]:checked').length;
+            const amtEl = document.getElementById('amp-amount');
+            if (amtEl && checkedCount > 0) {
+                amtEl.value = checkedCount * Number(unitAmt || 500);
+            }
         }
 
         async function handleAdminManualPayment(e, contributorId) {
             e.preventDefault();
             const c = state.contributors.find(x => x.id === contributorId);
             if (!c) return;
-            const months = Array.from(document.querySelectorAll('input[name="admin-pay-month"]:checked')).map(el => Number(el.value));
+            const months = Array.from(document.querySelectorAll('input[name="admin-pay-month"]:checked'))
+                .map(el => Number(el.value))
+                .sort((a, b) => a - b);
             if (!months.length) {
                 showToast('Please select at least one Hijri month.', 'error');
                 return;
             }
-            const amount = Number(document.getElementById('amp-amount').value) || 0;
-            const method = document.getElementById('amp-method').value;
-            const status = document.getElementById('amp-status').value;
-            const pDate = document.getElementById('amp-date').value || toISODate();
-            const ref = document.getElementById('amp-ref').value.trim() || `Recorded by Admin (${method})`;
+            const amount = Number(document.getElementById('amp-amount')?.value) || 0;
+            const method = document.getElementById('amp-method')?.value || 'Cash';
+            const status = document.getElementById('amp-status')?.value || 'approved';
+            const dateVal = document.getElementById('amp-date')?.value || toISODate(new Date());
+            const ref = (document.getElementById('amp-ref')?.value || '').trim() || `Admin (${method})`;
+            const now = Date.now();
 
             const payment = {
                 id: uid('pay'),
@@ -1725,18 +1977,19 @@
                 method,
                 reference: ref,
                 status,
-                paymentDate: pDate,
-                hijriDate: formatHijriDate(pDate),
-                createdAt: Date.now(),
-                approvedAt: status === 'approved' ? Date.now() : null
+                paymentDate: dateVal,
+                hijriDate: formatHijriDate(dateVal),
+                createdAt: now,
+                ...(status === 'approved' ? { approvedAt: now } : {})
             };
 
             state.payments.unshift(payment);
             if (status === 'approved') state.seenApprovedIds.add(payment.id);
-            await saveDocCloud('payments', payment.id, payment);
+            else state.seenPendingIds.add(payment.id);
 
+            await saveDocCloud('payments', payment.id, payment);
             closeModal();
-            showToast('Payment recorded successfully!', 'success');
+            showToast(status === 'approved' ? 'Payment recorded & confirmed!' : 'Pending payment recorded.', 'success');
             render();
 
             if (status === 'approved') {
@@ -1750,26 +2003,35 @@
             const yr = state.selectedHijriYear;
 
             const rows = HIJRI_MONTHS.map((mName, idx) => {
-                const info = getMonthPaymentStatus(c.id, yr, idx);
+                const st = getMonthPaymentStatus(c.id, yr, idx);
+                const badge = st.status === 'approved'
+                    ? '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">Paid</span>'
+                    : st.status === 'pending'
+                    ? '<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">Pending</span>'
+                    : '<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-bold">Unpaid</span>';
+
+                let actions = '';
+                if (st.status === 'unpaid') {
+                    actions = `<button onclick="openAdminRecordPaymentModal('${c.id}', ${idx})" class="px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-[11px] font-bold">Record Pay</button>`;
+                } else if (st.status === 'pending' && st.payment) {
+                    actions = `
+                        <button onclick="approvePayment('${st.payment.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-[11px] font-bold">Approve</button>
+                        <button onclick="rejectPayment('${st.payment.id}')" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 text-[11px] font-bold">Reject</button>
+                    `;
+                } else if (st.payment) {
+                    actions = `
+                        <button onclick="openAdminPaymentConfirmedModal('${st.payment.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-[11px] font-bold">Receipt</button>
+                        <button onclick="deletePaymentRecord('${st.payment.id}')" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 text-[11px] font-bold" title="Undo Payment"><i class="fa-solid fa-trash"></i></button>
+                    `;
+                }
+
                 return `
-                    <div class="flex items-center justify-between py-2.5 border-b border-slate-100 last:border-0">
-                        <div>
-                            <div class="text-xs font-bold text-slate-800">${mName} ${yr} AH</div>
-                            <div class="text-[11px] ${info.status === 'approved' ? 'text-emerald-600' : info.status === 'pending' ? 'text-amber-600' : 'text-slate-400'} font-medium">
-                                ${info.status === 'approved' ? `Paid (${info.payment.method} • ${info.payment.hijriDate || ''})` : info.status === 'pending' ? 'Pending Approval' : 'Unpaid'}
-                            </div>
+                    <div class="py-2.5 flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <span class="text-xs font-bold text-slate-800">${idx + 1}. ${mName}</span>
+                            ${badge}
                         </div>
-                        <div class="flex items-center gap-1.5">
-                            ${info.status === 'unpaid' ? `
-                                <button onclick="openAdminRecordPaymentModal('${c.id}', ${idx})" class="px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-[11px] font-semibold">Mark Paid</button>
-                            ` : info.status === 'pending' ? `
-                                <button onclick="approvePayment('${info.payment.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold">Approve</button>
-                                <button onclick="rejectPayment('${info.payment.id}')" class="px-2 py-1 rounded-lg bg-rose-100 text-rose-700 text-[11px] font-semibold">Reject</button>
-                            ` : `
-                                <button onclick="openAdminPaymentConfirmedModal('${info.payment.id}')" class="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-[11px] font-semibold">Receipt</button>
-                                <button onclick="deletePaymentRecord('${info.payment.id}')" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 text-[11px] font-semibold">Undo</button>
-                            `}
-                        </div>
+                        <div class="flex items-center gap-1.5">${actions}</div>
                     </div>
                 `;
             }).join('');
@@ -1778,14 +2040,28 @@
                 <div class="p-5 sm:p-6">
                     <div class="flex items-center justify-between mb-3">
                         <div>
-                            <h3 class="text-base font-bold text-slate-900">${escapeHtml(c.name)} — ${yr} AH</h3>
-                            <p class="text-xs text-slate-500">Manage monthly contributions manually</p>
+                            <h3 class="text-base font-bold text-slate-900">Manage Months — ${escapeHtml(c.name)}</h3>
+                            <p class="text-xs text-slate-500">Hijri Year ${yr} AH</p>
                         </div>
                         <button onclick="closeModal()" class="text-slate-400 hover:text-slate-600 p-1"><i class="fa-solid fa-xmark text-lg"></i></button>
                     </div>
-                    <div class="divide-y divide-slate-100">${rows}</div>
+                    <div class="max-h-[60vh] overflow-y-auto divide-y divide-slate-100">
+                        ${rows}
+                    </div>
                 </div>
             `);
+        }
+
+        function applyBroadcastPreset(idx) {
+            const preset = DEFAULT_BROADCAST_PRESETS[idx];
+            if (!preset) return;
+            const targetEl = document.getElementById('alert-target');
+            const titleEl = document.getElementById('alert-title');
+            const msgEl = document.getElementById('alert-msg');
+            if (targetEl) targetEl.value = 'all';
+            if (titleEl) titleEl.value = preset.title;
+            if (msgEl) msgEl.value = preset.message;
+            showToast(`Loaded "${preset.label}" broadcast message!`, 'info');
         }
 
         async function handleSendAnnouncement(e) {
@@ -1806,8 +2082,7 @@
             };
             state.notifications.unshift(notif);
             await saveDocCloud('notifications', notif.id, notif);
-            e.target.reset();
-            showToast('Announcement sent!', 'success');
+            showToast(targetId === 'all' ? 'Broadcast sent to everyone!' : 'Announcement sent!', 'success');
             render();
         }
 
@@ -1855,6 +2130,8 @@
                 adminPhone: document.getElementById('set-phone').value.trim(),
                 adminEmail: document.getElementById('set-email').value.trim(),
                 autoSendChannel: document.getElementById('set-channel').value,
+                autoEmailContributor: document.getElementById('set-auto-email-contrib')?.checked ?? true,
+                autoEmailAdmin: document.getElementById('set-auto-email-admin')?.checked ?? true,
                 autoMessageTemplate: document.getElementById('set-template').value.trim() || DEFAULT_SETTINGS.autoMessageTemplate,
                 emailjsServiceId: document.getElementById('set-ejs-service').value.trim(),
                 emailjsTemplateId: document.getElementById('set-ejs-template').value.trim(),
@@ -2083,11 +2360,9 @@
             const notifAllowed = ('Notification' in window) && Notification.permission === 'granted';
 
             let paidCount = 0;
-            let pendingCount = 0;
             const monthCards = HIJRI_MONTHS.map((mName, idx) => {
                 const info = getMonthPaymentStatus(me.id, yr, idx);
                 if (info.status === 'approved') paidCount++;
-                if (info.status === 'pending') pendingCount++;
                 const isSelected = state.selectedMonths.includes(idx);
 
                 const cardStyle = info.status === 'approved'
@@ -2222,7 +2497,7 @@
                                             <h3 class="text-xs font-extrabold text-slate-900">${escapeHtml(n.title)}</h3>
                                             <span class="text-[10px] text-slate-400 shrink-0">${escapeHtml(formatHijriDate(n.createdAt))}</span>
                                         </div>
-                                        <p class="text-xs text-slate-600 mt-1 leading-relaxed">${escapeHtml(n.message)}</p>
+                                        <p class="text-xs text-slate-600 mt-1 leading-relaxed whitespace-pre-line">${escapeHtml(n.message)}</p>
                                         ${n.paymentId ? `
                                             <div class="flex items-center gap-2 mt-2.5">
                                                 <button onclick="openReceiptModal('${n.paymentId}', 'official')" class="px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-[11px] font-bold">
@@ -2368,6 +2643,80 @@
                         ` : `<p class="text-xs text-slate-500 py-4 text-center">No confirmed payments yet.</p>`}
                     </div>
                 `;
+            } else if (state.adminTab === 'approvals') {
+                const filter = state.approvalsFilter || 'pending';
+                const approvalList = state.payments.filter(p => filter === 'all' ? true : p.status === filter);
+                bodyContent = `
+                    <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                            <div>
+                                <h2 class="text-base font-extrabold text-slate-900">Payment Approvals</h2>
+                                <p class="text-xs text-slate-500">Review contributor submissions and approve or reject in one tap</p>
+                            </div>
+                            <div class="inline-flex bg-slate-100 p-1 rounded-xl self-start">
+                                ${[
+                                    ['pending', `Pending (${pendingAll.length})`],
+                                    ['approved', 'Approved'],
+                                    ['all', 'All']
+                                ].map(([f, lbl]) => `
+                                    <button onclick="state.approvalsFilter='${f}'; render();" class="px-3 py-1.5 rounded-lg text-xs font-bold transition ${filter === f ? 'bg-emerald-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}">${lbl}</button>
+                                `).join('')}
+                            </div>
+                        </div>
+
+                        ${approvalList.length ? `
+                            <div class="overflow-x-auto">
+                                <table class="w-full text-left border-collapse min-w-[640px]">
+                                    <thead>
+                                        <tr class="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 bg-slate-50">
+                                            <th class="py-2.5 px-3 rounded-l-xl font-bold">Contributor</th>
+                                            <th class="py-2.5 px-3 font-bold">Hijri Month(s)</th>
+                                            <th class="py-2.5 px-3 font-bold">Amount</th>
+                                            <th class="py-2.5 px-3 font-bold">Method & Ref</th>
+                                            <th class="py-2.5 px-3 font-bold">Hijri Date</th>
+                                            <th class="py-2.5 px-3 rounded-r-xl font-bold text-right">Approval</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody class="divide-y divide-slate-100 text-xs">
+                                        ${approvalList.map(p => `
+                                            <tr class="hover:bg-slate-50/80 transition">
+                                                <td class="py-3 px-3 font-bold text-slate-900">${escapeHtml(p.contributorName || 'Member')}</td>
+                                                <td class="py-3 px-3 text-slate-700 font-medium">${escapeHtml(getPaymentMonthsLabel(p))}</td>
+                                                <td class="py-3 px-3 font-extrabold text-emerald-800">${formatCurrency(p.amount)}</td>
+                                                <td class="py-3 px-3 text-slate-600">
+                                                    <div class="font-semibold text-slate-800">${escapeHtml(p.method || 'UPI')}</div>
+                                                    <div class="text-[11px] text-slate-400 truncate max-w-[140px]">${escapeHtml(p.reference || 'Optional')}</div>
+                                                </td>
+                                                <td class="py-3 px-3 text-slate-600 whitespace-nowrap">${escapeHtml(p.hijriDate || formatHijriDate(p.createdAt))}</td>
+                                                <td class="py-3 px-3 text-right whitespace-nowrap">
+                                                    ${p.status === 'pending' ? `
+                                                        <div class="inline-flex items-center gap-1.5">
+                                                            <button onclick="approvePayment('${p.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold shadow-xs">
+                                                                <i class="fa-solid fa-check mr-1"></i> Approve
+                                                            </button>
+                                                            <button onclick="rejectPayment('${p.id}')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-bold">
+                                                                Reject
+                                                            </button>
+                                                        </div>
+                                                    ` : `
+                                                        <div class="inline-flex items-center gap-1.5">
+                                                            <span class="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                                                                <i class="fa-solid fa-circle-check mr-0.5"></i> Approved
+                                                            </span>
+                                                            <button onclick="openAdminPaymentConfirmedModal('${p.id}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold">
+                                                                Receipt
+                                                            </button>
+                                                        </div>
+                                                    `}
+                                                </td>
+                                            </tr>
+                                        `).join('')}
+                                    </tbody>
+                                </table>
+                            </div>
+                        ` : `<p class="text-sm text-slate-500 py-8 text-center">No ${filter === 'all' ? '' : filter} payments to display.</p>`}
+                    </div>
+                `;
             } else if (state.adminTab === 'contributors') {
                 const q = state.adminSearch.trim().toLowerCase();
                 const filtered = state.contributors.filter(c =>
@@ -2449,8 +2798,13 @@
                                             <div class="text-[11px] text-slate-400">${escapeHtml(p.hijriDate || '')} (${formatGregDate(p.paymentDate || p.createdAt)})</div>
                                         </div>
                                         <div class="flex items-center gap-1.5 no-print">
-                                            <button onclick="openAdminPaymentConfirmedModal('${p.id}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-bold">Receipt / Send</button>
-                                            <button onclick="deletePaymentRecord('${p.id}')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 text-xs font-bold"><i class="fa-solid fa-trash"></i></button>
+                                            ${p.status === 'pending' ? `
+                                                <button onclick="approvePayment('${p.id}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold"><i class="fa-solid fa-check mr-1"></i> Approve</button>
+                                                <button onclick="rejectPayment('${p.id}')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 text-xs font-bold">Reject</button>
+                                            ` : `
+                                                <button onclick="openAdminPaymentConfirmedModal('${p.id}')" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-bold">Receipt / Send</button>
+                                                <button onclick="deletePaymentRecord('${p.id}')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 text-xs font-bold"><i class="fa-solid fa-trash"></i></button>
+                                            `}
                                         </div>
                                     </div>
                                 `).join('')}
@@ -2461,28 +2815,64 @@
             } else if (state.adminTab === 'calendar') {
                 bodyContent = renderFullCalendarView();
             } else if (state.adminTab === 'alerts') {
+                const defaultBroadcast = DEFAULT_BROADCAST_PRESETS[0];
+                const sentAnnouncements = state.notifications.filter(n => n.type === 'announcement').slice(0, 8);
                 bodyContent = `
                     <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 mb-4">
-                        <h2 class="text-base font-extrabold text-slate-900 mb-3">Send Announcement to Contributors</h2>
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                            <div>
+                                <h2 class="text-base font-extrabold text-slate-900">Broadcast Alert to Contributors</h2>
+                                <p class="text-xs text-slate-500">A default message is pre-filled — tap Send Broadcast to notify everyone immediately</p>
+                            </div>
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-1.5 mb-3">
+                            <span class="text-[11px] font-semibold text-slate-500 mr-1">Quick Templates:</span>
+                            ${DEFAULT_BROADCAST_PRESETS.map((pr, idx) => `
+                                <button type="button" onclick="applyBroadcastPreset(${idx})" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-bold transition">
+                                    ${escapeHtml(pr.label)}
+                                </button>
+                            `).join('')}
+                        </div>
+
                         <form onsubmit="handleSendAnnouncement(event)" class="space-y-3">
                             <div>
                                 <label class="block text-xs font-semibold text-slate-700 mb-1">Recipient</label>
                                 <select id="alert-target" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white outline-none">
-                                    <option value="all">All Contributors</option>
+                                    <option value="all" selected>All Contributors (Broadcast to Everyone)</option>
                                     ${state.contributors.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('')}
                                 </select>
                             </div>
                             <div>
                                 <label class="block text-xs font-semibold text-slate-700 mb-1">Title</label>
-                                <input id="alert-title" type="text" required placeholder="e.g. Monthly Niyaaz Reminder" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
+                                <input id="alert-title" type="text" required value="${escapeHtml(defaultBroadcast.title)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
                             </div>
                             <div>
                                 <label class="block text-xs font-semibold text-slate-700 mb-1">Message</label>
-                                <textarea id="alert-msg" rows="3" required placeholder="Write your message..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-emerald-500"></textarea>
+                                <textarea id="alert-msg" rows="4" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-emerald-500">${escapeHtml(defaultBroadcast.message)}</textarea>
                             </div>
-                            <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold">Send Announcement</button>
+                            <button type="submit" class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm">
+                                <i class="fa-solid fa-bullhorn mr-1.5"></i> Send Broadcast to Everyone
+                            </button>
                         </form>
                     </div>
+
+                    ${sentAnnouncements.length ? `
+                        <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
+                            <h3 class="text-sm font-extrabold text-slate-900 mb-3">Recent Sent Broadcasts</h3>
+                            <div class="space-y-2">
+                                ${sentAnnouncements.map(n => `
+                                    <div class="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <span class="text-xs font-bold text-slate-900">${escapeHtml(n.title)}</span>
+                                            <span class="text-[10px] font-semibold text-emerald-700">${n.targetId === 'all' ? 'Everyone' : 'Direct'} • ${escapeHtml(formatHijriDate(n.createdAt))}</span>
+                                        </div>
+                                        <p class="text-xs text-slate-600 mt-1 whitespace-pre-line">${escapeHtml(n.message)}</p>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </div>
+                    ` : ''}
                 `;
             } else if (state.adminTab === 'settings') {
                 const previewQr = getQrImageUrl(state.settings.defaultAmount || 500, 'Ashara Niyaaz');
@@ -2541,24 +2931,45 @@
                             </div>
 
                             <div class="pt-3 border-t border-slate-100 space-y-3">
-                                <h3 class="text-sm font-extrabold text-slate-900">Auto-Message After Payment Approval</h3>
+                                <h3 class="text-sm font-extrabold text-slate-900">Auto-Message & Automatic Email Alerts</h3>
                                 <div>
                                     <label class="block text-xs font-semibold text-slate-700 mb-1">Preferred Confirmation Channel</label>
                                     <select id="set-channel" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">
-                                        <option value="whatsapp" ${state.settings.autoSendChannel === 'whatsapp' ? 'selected' : ''}>WhatsApp + In-App PNG Receipt</option>
-                                        <option value="email" ${state.settings.autoSendChannel === 'email' ? 'selected' : ''}>Email + In-App PNG Receipt</option>
+                                        <option value="whatsapp" ${state.settings.autoSendChannel === 'whatsapp' ? 'selected' : ''}>WhatsApp + Auto-Email + In-App PNG Receipt</option>
+                                        <option value="email" ${state.settings.autoSendChannel === 'email' ? 'selected' : ''}>Auto-Email + In-App PNG Receipt</option>
                                         <option value="none" ${state.settings.autoSendChannel === 'none' ? 'selected' : ''}>In-App PNG Receipt Only</option>
                                     </select>
+                                </div>
+                                <div class="space-y-2 bg-emerald-50/60 border border-emerald-200 rounded-xl p-3">
+                                    <label class="flex items-center gap-2.5 text-xs font-semibold text-slate-800 cursor-pointer">
+                                        <input id="set-auto-email-contrib" type="checkbox" ${state.settings.autoEmailContributor !== false ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600" />
+                                        <span>Automatically email Contributor when Admin approves payment</span>
+                                    </label>
+                                    <label class="flex items-center gap-2.5 text-xs font-semibold text-slate-800 cursor-pointer">
+                                        <input id="set-auto-email-admin" type="checkbox" ${state.settings.autoEmailAdmin !== false ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600" />
+                                        <span>Automatically email Admin whenever a Contributor submits a payment</span>
+                                    </label>
                                 </div>
                                 <div>
                                     <label class="block text-xs font-semibold text-slate-700 mb-1">Confirmation Message Template</label>
                                     <textarea id="set-template" rows="4" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono">${escapeHtml(state.settings.autoMessageTemplate)}</textarea>
                                     <p class="text-[10px] text-slate-400 mt-1">Variables: {name}, {month}, {year}, {amount}, {method}, {ref}, {hijriDate}</p>
                                 </div>
-                                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                                    <input id="set-ejs-service" type="text" value="${escapeHtml(state.settings.emailjsServiceId)}" placeholder="EmailJS Service ID (optional)" class="px-3 py-2 rounded-xl border border-slate-200 text-xs" />
-                                    <input id="set-ejs-template" type="text" value="${escapeHtml(state.settings.emailjsTemplateId)}" placeholder="EmailJS Template ID (optional)" class="px-3 py-2 rounded-xl border border-slate-200 text-xs" />
-                                    <input id="set-ejs-key" type="text" value="${escapeHtml(state.settings.emailjsPublicKey)}" placeholder="EmailJS Public Key (optional)" class="px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+                                <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <span class="text-xs font-bold text-slate-800"><i class="fa-solid fa-envelope-open-text text-emerald-700 mr-1"></i> Free Automatic Email Setup (EmailJS)</span>
+                                        <button type="button" onclick="testAdminEmailJS()" class="px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">
+                                            Send Test Email
+                                        </button>
+                                    </div>
+                                    <p class="text-[11px] text-slate-500 leading-relaxed">
+                                        Create a free account at <strong>emailjs.com</strong>, connect Gmail, and create 1 template with <strong>To Email:</strong> <code>{{to_email}}</code>, <strong>Subject:</strong> <code>{{subject}}</code>, and <strong>Content:</strong> <code>{{message}}</code>. Paste your 3 keys below:
+                                    </p>
+                                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                        <input id="set-ejs-service" type="text" value="${escapeHtml(state.settings.emailjsServiceId)}" placeholder="EmailJS Service ID" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs" />
+                                        <input id="set-ejs-template" type="text" value="${escapeHtml(state.settings.emailjsTemplateId)}" placeholder="EmailJS Template ID" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs" />
+                                        <input id="set-ejs-key" type="text" value="${escapeHtml(state.settings.emailjsPublicKey)}" placeholder="EmailJS Public Key" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs" />
+                                    </div>
                                 </div>
                             </div>
 
@@ -2599,7 +3010,8 @@
                     <nav class="bg-emerald-950/60 border-t border-white/10">
                         <div class="max-w-5xl mx-auto px-3 flex items-center gap-1 overflow-x-auto no-scrollbar">
                             ${[
-                                ['overview', 'fa-chart-pie', `Overview${pendingAll.length ? ` (${pendingAll.length})` : ''}`],
+                                ['overview', 'fa-chart-pie', 'Overview'],
+                                ['approvals', 'fa-check-double', `Approvals${pendingAll.length ? ` (${pendingAll.length})` : ''}`],
                                 ['contributors', 'fa-users', 'Contributors'],
                                 ['history', 'fa-receipt', 'History'],
                                 ['calendar', 'fa-calendar-days', 'Calendar'],
@@ -2653,6 +3065,7 @@
             openForgotPasswordModal,
             handleAdminPasswordReset,
             closeModal,
+            confirmActionProceed,
             copyToClipboard,
             downloadDataUrl,
             downloadPaymentPNG,
@@ -2663,6 +3076,7 @@
             toggleMonthSelection,
             openQuickQrModal,
             selectPaymentMethod,
+            markUpiLaunched,
             openPaymentModal,
             handleSubmitPayment,
             openReceiptModal,
@@ -2680,10 +3094,12 @@
             updateAdminManualTotal,
             handleAdminManualPayment,
             openManageMonthsModal,
+            applyBroadcastPreset,
             handleSendAnnouncement,
             handleQrUpload,
             clearCustomQr,
             handleSaveSettings,
+            testAdminEmailJS,
             exportYearCSV,
             setCalendarMode,
             shiftCalendarMonth,

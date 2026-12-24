@@ -292,9 +292,7 @@
             autoEmailContributor: true,
             autoEmailAdmin: true,
             autoMessageTemplate: 'Assalamu Alaikum {name},\n\nYour Ashara Niyaaz contribution has been CONFIRMED.\n\n• Month(s): {month} {year} AH\n• Amount: {amount}\n• Method: {method}\n• Ref/UTR: {ref}\n• Hijri Date: {hijriDate}\n\nJazakAllah Khair for your generous contribution!',
-            emailjsServiceId: '',
-            emailjsTemplateId: '',
-            emailjsPublicKey: '',
+            gasWebAppUrl: '',
             autoWaEnabled: false,
             waProvider: 'webhook',
             waWebhookUrl: '',
@@ -402,7 +400,7 @@
         }
 
         // =========================================================================
-        // 3. CLOUD SYNC (FIRESTORE) & EMAILJS ENGINE
+        // 3. CLOUD SYNC (FIRESTORE) & GOOGLE APPS SCRIPT EMAIL ENGINE
         // =========================================================================
         function updateSyncBar(status, text) {
             const dot = document.getElementById('sync-dot');
@@ -447,58 +445,68 @@
             }
         }
 
-        async function sendEmailJS({ toEmail, toName, subject, message, receiptPngDataUrl = '', receiptHtml = '', receiptFilename = 'Ashara_Niyaaz_Receipt.png' }) {
-            const { emailjsServiceId, emailjsTemplateId, emailjsPublicKey } = state.settings;
-            if (!emailjsServiceId || !emailjsTemplateId || !emailjsPublicKey) {
+        function isEmailAutomationConfigured() {
+            return !!((state.settings.gasWebAppUrl || '').trim());
+        }
+
+        async function sendGoogleAppScriptEmail({ toEmail, toName, subject, message, receiptPngDataUrl = '', receiptHtml = '', receiptFilename = 'Ashara_Niyaaz_Receipt.png' }) {
+            const webAppUrl = (state.settings.gasWebAppUrl || '').trim();
+            if (!webAppUrl) {
                 return { ok: false, reason: 'not_configured' };
             }
             if (!toEmail || !toEmail.trim()) {
                 return { ok: false, reason: 'no_email' };
             }
-            const baseParams = {
-                to_email: toEmail.trim(),
-                email: toEmail.trim(),
-                to_name: toName || 'Member',
-                name: toName || 'Member',
-                subject: subject || 'Ashara Niyaaz Notification',
-                title: subject || 'Ashara Niyaaz Notification',
-                message: message || ''
-            };
-            const fullParams = (receiptPngDataUrl || receiptHtml) ? {
-                ...baseParams,
-                ...(receiptPngDataUrl ? {
-                    receipt_png: receiptPngDataUrl,
-                    attachment: receiptPngDataUrl,
-                    receipt_filename: receiptFilename
-                } : {}),
-                receipt_img_html: receiptHtml || (receiptPngDataUrl ? `<div style="margin-top:16px;text-align:center;"><img src="${receiptPngDataUrl}" alt="Ashara Niyaaz Official Receipt" style="max-width:100%;width:420px;border-radius:12px;border:1px solid #e2e8f0;" /></div>` : '')
-            } : baseParams;
 
-            async function postEmail(params) {
-                return await fetch('https://api.emailjs.com/api/v1.0/email/send', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        service_id: emailjsServiceId.trim(),
-                        template_id: emailjsTemplateId.trim(),
-                        user_id: emailjsPublicKey.trim(),
-                        template_params: params
-                    })
-                });
-            }
+            const receiptPngBase64 = receiptPngDataUrl
+                ? receiptPngDataUrl.replace(/^data:image\/\w+;base64,/, '')
+                : '';
+
+            const payload = {
+                to: toEmail.trim(),
+                toName: toName || 'Member',
+                subject: subject || 'Ashara Niyaaz Notification',
+                message: message || '',
+                htmlBody: receiptHtml
+                    ? `<div style="font-family:Arial,sans-serif;font-size:14px;color:#0f172a;white-space:pre-line;">${escapeHtml(message || '')}</div>${receiptHtml}`
+                    : '',
+                senderName: state.settings.payeeName || 'Ashara Niyaaz',
+                receiptPngBase64,
+                receiptFilename: receiptPngBase64 ? receiptFilename : ''
+            };
 
             try {
-                let resp = await postEmail(fullParams);
-                if (resp.ok) return { ok: true, includedPng: !!receiptPngDataUrl };
-                // Fallback without PNG if EmailJS free tier rejects >50KB variable size
-                if (receiptPngDataUrl && (resp.status === 413 || resp.status === 400)) {
-                    resp = await postEmail(baseParams);
-                    if (resp.ok) return { ok: true, includedPng: false, pngSkippedSize: true };
+                // text/plain avoids CORS preflight OPTIONS request on Google Apps Script Web Apps
+                const resp = await fetch(webAppUrl, {
+                    method: 'POST',
+                    redirect: 'follow',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify(payload)
+                });
+                if (resp.ok) {
+                    try {
+                        const json = await resp.json();
+                        if (json && json.ok === false) {
+                            return { ok: false, reason: 'script_error', error: json.error || 'Apps Script returned an error' };
+                        }
+                    } catch (_) {}
+                    return { ok: true, includedPng: !!receiptPngBase64 };
                 }
                 const errText = await resp.text().catch(() => '');
                 return { ok: false, reason: 'api_error', error: errText || `HTTP ${resp.status}` };
             } catch (e) {
-                return { ok: false, reason: 'network_error', error: e.message };
+                // Fallback to no-cors if browser blocks reading Google's redirect response
+                try {
+                    await fetch(webAppUrl, {
+                        method: 'POST',
+                        mode: 'no-cors',
+                        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                        body: JSON.stringify(payload)
+                    });
+                    return { ok: true, includedPng: !!receiptPngBase64, opaque: true };
+                } catch (err2) {
+                    return { ok: false, reason: 'network_error', error: err2.message || e.message };
+                }
             }
         }
 
@@ -524,7 +532,7 @@
                 'Please open your Ashara Niyaaz Admin Approvals tab to review and approve this payment.'
             ].filter(line => line !== '').join('\n');
 
-            return await sendEmailJS({
+            return await sendGoogleAppScriptEmail({
                 toEmail: adminEmail,
                 toName: 'Ashara Niyaaz Admin',
                 subject,
@@ -532,38 +540,34 @@
             });
         }
 
-        async function testAdminEmailJS() {
+        async function testGoogleAppScriptEmail() {
             const adminEmail = (document.getElementById('set-email')?.value || state.settings.adminEmail || '').trim();
-            const serviceId = (document.getElementById('set-ejs-service')?.value || state.settings.emailjsServiceId || '').trim();
-            const templateId = (document.getElementById('set-ejs-template')?.value || state.settings.emailjsTemplateId || '').trim();
-            const publicKey = (document.getElementById('set-ejs-key')?.value || state.settings.emailjsPublicKey || '').trim();
+            const webAppUrl = (document.getElementById('set-gas-url')?.value || state.settings.gasWebAppUrl || '').trim();
 
             if (!adminEmail) {
                 showToast('Please enter your Admin Email Address first.', 'error');
                 return;
             }
-            if (!serviceId || !templateId || !publicKey) {
-                showToast('Please fill in EmailJS Service ID, Template ID, and Public Key first.', 'error');
+            if (!webAppUrl) {
+                showToast('Please paste your Google Apps Script Web App URL first.', 'error');
                 return;
             }
 
             state.settings.adminEmail = adminEmail;
-            state.settings.emailjsServiceId = serviceId;
-            state.settings.emailjsTemplateId = templateId;
-            state.settings.emailjsPublicKey = publicKey;
+            state.settings.gasWebAppUrl = webAppUrl;
 
-            showToast('Sending test email...', 'info');
-            const res = await sendEmailJS({
+            showToast('Sending test email via Google Apps Script...', 'info');
+            const res = await sendGoogleAppScriptEmail({
                 toEmail: adminEmail,
                 toName: 'Ashara Niyaaz Admin',
-                subject: 'Ashara Niyaaz — Automatic Email Test Successful',
-                message: `Assalamu Alaikum Admin,\n\nYour automatic email setup for Ashara Niyaaz is working properly!\n\n• You will now automatically receive an email whenever a contributor submits a payment.\n• Contributors will automatically receive a confirmation email whenever you approve their payment.\n\nDate: ${formatHijriDate()}`
+                subject: 'Ashara Niyaaz — Google Apps Script Email Test Successful',
+                message: `Assalamu Alaikum Admin,\n\nYour Google Apps Script automatic email setup for Ashara Niyaaz is working properly!\n\n• You will automatically receive an email whenever a contributor submits a payment.\n• Contributors will automatically receive a confirmation email with their Official Receipt PNG attached whenever you approve their payment.\n\nDate: ${formatHijriDate()}`
             });
 
             if (res.ok) {
                 showToast(`Test email sent to ${adminEmail}! Check your inbox.`, 'success');
             } else {
-                showToast(`Email test failed: ${res.error || 'Check your EmailJS keys & template.'}`, 'error');
+                showToast(`Email test failed: ${res.error || 'Check your Google Apps Script Web App URL & deployment.'}`, 'error');
             }
         }
 
@@ -1843,8 +1847,8 @@
             if (state.settings.autoWaEnabled && c.phone) {
                 await sendBackgroundWhatsApp({ phone: c.phone, name: c.name, message });
             }
-            if (state.settings.autoEmailContributor !== false && c.email && state.settings.emailjsServiceId) {
-                await sendEmailJS({ toEmail: c.email, toName: c.name, subject: title, message });
+            if (state.settings.autoEmailContributor !== false && c.email && isEmailAutomationConfigured()) {
+                await sendGoogleAppScriptEmail({ toEmail: c.email, toName: c.name, subject: title, message });
             }
             showToast(`Due reminder sent to ${c.name}!`, 'success');
         }
@@ -1894,8 +1898,8 @@
                 await saveDocCloud('notifications', notif.id, notif);
 
                 for (const c of state.contributors) {
-                    if (state.settings.autoEmailContributor !== false && c.email && state.settings.emailjsServiceId) {
-                        await sendEmailJS({ toEmail: c.email, toName: c.name, subject: title, message });
+                    if (state.settings.autoEmailContributor !== false && c.email && isEmailAutomationConfigured()) {
+                        await sendGoogleAppScriptEmail({ toEmail: c.email, toName: c.name, subject: title, message });
                     }
                     if (state.settings.autoWaEnabled && c.phone) {
                         await sendBackgroundWhatsApp({ phone: c.phone, name: c.name, message });
@@ -1933,8 +1937,8 @@
                         if (state.settings.autoWaEnabled && c.phone) {
                             await sendBackgroundWhatsApp({ phone: c.phone, name: c.name, message });
                         }
-                        if (state.settings.autoEmailContributor !== false && c.email && state.settings.emailjsServiceId) {
-                            await sendEmailJS({ toEmail: c.email, toName: c.name, subject: title, message });
+                        if (state.settings.autoEmailContributor !== false && c.email && isEmailAutomationConfigured()) {
+                            await sendGoogleAppScriptEmail({ toEmail: c.email, toName: c.name, subject: title, message });
                         }
                     }
                     state.settings.last10DayReminderTs = now;
@@ -2702,34 +2706,32 @@
             await saveDocCloud('notifications', notif.id, notif);
 
             const officialPngUrl = generateReceiptPNGDataUrl(payment, 'official');
-            const emailCompactPngUrl = generateEmailReceiptPNGDataUrl(payment, 'official');
             const receiptEmailHtml = buildReceiptEmailHtml(payment);
             const receiptFileName = `Ashara_Niyaaz_Receipt_${(payment.contributorName || 'member').replace(/\s+/g, '_')}.png`;
 
             let emailStatus = null;
             if (state.settings.autoEmailContributor !== false) {
-                if (contributor?.email && state.settings.emailjsServiceId && state.settings.emailjsTemplateId && state.settings.emailjsPublicKey) {
-                    const res = await sendEmailJS({
+                if (contributor?.email && isEmailAutomationConfigured()) {
+                    const res = await sendGoogleAppScriptEmail({
                         toEmail: contributor.email,
                         toName: contributor.name,
                         subject: `Ashara Niyaaz Payment Confirmed — ${getPaymentMonthsLabel(payment)}`,
                         message: msg,
-                        receiptPngDataUrl: emailCompactPngUrl,
+                        receiptPngDataUrl: officialPngUrl,
                         receiptHtml: receiptEmailHtml,
                         receiptFilename: receiptFileName
                     });
                     if (res.ok) {
-                        const pngNote = res.includedPng ? ' with Official Receipt PNG' : ' (text only — EmailJS 50KB plan limit skipped PNG)';
-                        emailStatus = { type: 'sent', text: `Confirmation email automatically sent to ${contributor.email}${pngNote}` };
-                        showToast(`Auto-email sent to ${contributor.email}!`, 'success');
+                        emailStatus = { type: 'sent', text: `Confirmation email with Official Receipt PNG automatically sent to ${contributor.email}` };
+                        showToast(`Auto-email + PNG sent to ${contributor.email}!`, 'success');
                     } else {
-                        emailStatus = { type: 'error', text: `Auto-email could not be sent (${res.error || 'check EmailJS settings'}). You can tap Send Email below.` };
-                        showToast('Auto-email failed — check EmailJS settings.', 'error');
+                        emailStatus = { type: 'error', text: `Auto-email could not be sent (${res.error || 'check Google Apps Script URL in Settings'}). You can tap Send Email below.` };
+                        showToast('Auto-email failed — check Google Apps Script URL in Settings.', 'error');
                     }
                 } else if (!contributor?.email) {
                     emailStatus = { type: 'info', text: 'No email saved for this contributor (add it in Contributors to enable auto-email).' };
                 } else {
-                    emailStatus = { type: 'info', text: 'Add EmailJS keys in Admin → Settings to auto-send emails in the background.' };
+                    emailStatus = { type: 'info', text: 'Add your Google Apps Script Web App URL in Admin → Settings to auto-send emails with PNG receipts.' };
                 }
             }
 
@@ -2811,8 +2813,8 @@
 
                     const rejContrib = state.contributors.find(c => c.id === p.contributorId);
                     if (rejContrib) {
-                        if (state.settings.autoEmailContributor !== false && rejContrib.email && state.settings.emailjsServiceId) {
-                            sendEmailJS({ toEmail: rejContrib.email, toName: rejContrib.name, subject: rejNotif.title, message: rejNotif.message }).catch(() => {});
+                        if (state.settings.autoEmailContributor !== false && rejContrib.email && isEmailAutomationConfigured()) {
+                            sendGoogleAppScriptEmail({ toEmail: rejContrib.email, toName: rejContrib.name, subject: rejNotif.title, message: rejNotif.message }).catch(() => {});
                         }
                         if (state.settings.autoWaEnabled && rejContrib.phone) {
                             sendBackgroundWhatsApp({ phone: rejContrib.phone, name: rejContrib.name, message: `${rejNotif.title}\n\n${rejNotif.message}`, meta: { type: 'payment_rejected' } }).catch(() => {});
@@ -3247,14 +3249,14 @@
                 ? state.contributors
                 : state.contributors.filter(c => c.id === targetId);
 
-            const emailConfigured = !!(state.settings.emailjsServiceId && state.settings.emailjsTemplateId && state.settings.emailjsPublicKey);
+            const emailConfigured = !!(isEmailAutomationConfigured());
             const waConfigured = !!(state.settings.autoWaEnabled && (state.settings.waWebhookUrl || (state.settings.waMetaPhoneId && state.settings.waMetaToken)));
 
             let emailSentCount = 0;
             let waSentCount = 0;
             for (const c of recipients) {
                 if (sendViaEmail && emailConfigured && c.email) {
-                    const eRes = await sendEmailJS({ toEmail: c.email, toName: c.name, subject: title, message });
+                    const eRes = await sendGoogleAppScriptEmail({ toEmail: c.email, toName: c.name, subject: title, message });
                     if (eRes.ok) emailSentCount++;
                 }
                 if (sendViaWa && waConfigured && c.phone) {
@@ -3269,7 +3271,7 @@
             const suffix = extras.length ? ` + ${extras.join(' & ')} sent automatically` : '';
             showToast((targetId === 'all' ? 'Broadcast sent to everyone' : 'Announcement sent') + suffix + '!', 'success');
             if (sendViaEmail && !emailConfigured) {
-                showToast('Tip: Add EmailJS keys in Admin → Settings to auto-deliver alert emails.', 'info');
+                showToast('Tip: Add your Google Apps Script Web App URL in Admin → Settings to auto-deliver alert emails.', 'info');
             }
             render();
         }
@@ -3313,8 +3315,8 @@
                 state.seenNotificationIds.add(notif.id);
                 await saveDocCloud('notifications', notif.id, notif);
 
-                if (state.settings.autoEmailContributor !== false && c.email && state.settings.emailjsServiceId) {
-                    const eRes = await sendEmailJS({ toEmail: c.email, toName: c.name, subject: title, message });
+                if (state.settings.autoEmailContributor !== false && c.email && isEmailAutomationConfigured()) {
+                    const eRes = await sendGoogleAppScriptEmail({ toEmail: c.email, toName: c.name, subject: title, message });
                     if (eRes.ok) emailSentCount++;
                 }
                 if (state.settings.autoWaEnabled && c.phone) {
@@ -3362,8 +3364,8 @@
             await saveDocCloud('notifications', notif.id, notif);
 
             const sentChannels = [];
-            if (state.settings.autoEmailContributor !== false && c.email && state.settings.emailjsServiceId) {
-                const eRes = await sendEmailJS({ toEmail: c.email, toName: c.name, subject: title, message });
+            if (state.settings.autoEmailContributor !== false && c.email && isEmailAutomationConfigured()) {
+                const eRes = await sendGoogleAppScriptEmail({ toEmail: c.email, toName: c.name, subject: title, message });
                 if (eRes.ok) sentChannels.push('auto-email');
             }
             if (state.settings.autoWaEnabled && c.phone) {
@@ -3430,9 +3432,7 @@
                 autoMonthStartAlert: document.getElementById('set-auto-month-start')?.checked ?? true,
                 autoEvery10DaysReminder: document.getElementById('set-auto-10day')?.checked ?? true,
                 autoMessageTemplate: document.getElementById('set-template').value.trim() || DEFAULT_SETTINGS.autoMessageTemplate,
-                emailjsServiceId: document.getElementById('set-ejs-service').value.trim(),
-                emailjsTemplateId: document.getElementById('set-ejs-template').value.trim(),
-                emailjsPublicKey: document.getElementById('set-ejs-key').value.trim(),
+                gasWebAppUrl: (document.getElementById('set-gas-url')?.value || '').trim(),
                 autoWaEnabled: document.getElementById('set-wa-auto')?.checked ?? false,
                 waProvider: document.getElementById('set-wa-provider')?.value || 'webhook',
                 waWebhookUrl: (document.getElementById('set-wa-webhook')?.value || '').trim(),
@@ -4600,10 +4600,10 @@
                                 <label class="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
                                     <span class="flex items-center gap-2">
                                         <input id="alert-send-email" type="checkbox" checked class="w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600" />
-                                        <span><i class="fa-solid fa-envelope text-blue-600 mr-1"></i> Auto-send Alert via Email (EmailJS)</span>
+                                        <span><i class="fa-solid fa-envelope text-blue-600 mr-1"></i> Auto-send Alert via Email (Google Apps Script)</span>
                                     </span>
-                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${(state.settings.emailjsServiceId && state.settings.emailjsTemplateId && state.settings.emailjsPublicKey) ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
-                                        ${(state.settings.emailjsServiceId && state.settings.emailjsTemplateId && state.settings.emailjsPublicKey) ? 'Connected' : 'Setup in Settings'}
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${(isEmailAutomationConfigured()) ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+                                        ${(isEmailAutomationConfigured()) ? 'Connected' : 'Setup in Settings'}
                                     </span>
                                 </label>
                                 <label class="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
@@ -4734,20 +4734,19 @@
                                     <textarea id="set-template" rows="4" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono">${escapeHtml(state.settings.autoMessageTemplate)}</textarea>
                                     <p class="text-[10px] text-slate-400 mt-1">Variables: {name}, {month}, {year}, {amount}, {method}, {ref}, {hijriDate}</p>
                                 </div>
-                                <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+                                <div class="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
                                     <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <span class="text-xs font-bold text-slate-800"><i class="fa-solid fa-envelope-open-text text-emerald-700 mr-1"></i> Free Automatic Email Setup (EmailJS)</span>
-                                        <button type="button" onclick="testAdminEmailJS()" class="px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">
+                                        <span class="text-xs font-bold text-slate-800"><i class="fa-solid fa-envelope-open-text text-emerald-700 mr-1"></i> Free Automatic Email & PNG Receipt Setup (Google Apps Script)</span>
+                                        <button type="button" onclick="testGoogleAppScriptEmail()" class="px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">
                                             Send Test Email
                                         </button>
                                     </div>
                                     <p class="text-[11px] text-slate-500 leading-relaxed">
-                                        Create a free account at <strong>emailjs.com</strong>, connect Gmail, and create 1 template:<br/>• <strong>To Email:</strong> <code>{{to_email}}</code> • <strong>Subject:</strong> <code>{{subject}}</code> • <strong>Content:</strong> <code>{{message}}</code> and <code>{{{receipt_img_html}}}</code> (renders styled Official Receipt in Gmail).<br/>• <strong>To attach the PNG file in EmailJS:</strong> Open your EmailJS template → <strong>Attachments</strong> tab → click <strong>Add Attachment → Variable Attachment</strong> → set Parameter Name to <code>receipt_png</code> and File Name to <code>Ashara_Niyaaz_Receipt.png</code>.
+                                        100% free via your own Gmail (no branding, full PNG receipt attachments). Deploy your script at <strong>script.google.com</strong> as a <strong>Web App</strong> (<em>Execute as: Me</em>, <em>Who has access: Anyone</em>) and paste the Web App URL below:
                                     </p>
-                                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                                        <input id="set-ejs-service" type="text" value="${escapeHtml(state.settings.emailjsServiceId)}" placeholder="EmailJS Service ID" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs" />
-                                        <input id="set-ejs-template" type="text" value="${escapeHtml(state.settings.emailjsTemplateId)}" placeholder="EmailJS Template ID" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs" />
-                                        <input id="set-ejs-key" type="text" value="${escapeHtml(state.settings.emailjsPublicKey)}" placeholder="EmailJS Public Key" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs" />
+                                    <div>
+                                        <label class="block text-[11px] font-semibold text-slate-600 mb-1">Google Apps Script Web App URL</label>
+                                        <input id="set-gas-url" type="url" value="${escapeHtml(state.settings.gasWebAppUrl || '')}" placeholder="https://script.google.com/macros/s/.../exec" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-xs" />
                                     </div>
                                 </div>
 
@@ -4924,7 +4923,7 @@
             handleQrUpload,
             clearCustomQr,
             handleSaveSettings,
-            testAdminEmailJS,
+            testGoogleAppScriptEmail,
             testBackgroundWhatsApp,
             exportExcelWorkbook,
             exportYearCSV,
